@@ -60,6 +60,8 @@ _jobs_lock = threading.Lock()
 _extract_jobs: dict[str, dict] = {}
 _extract_lock = threading.Lock()
 
+_signing_in = threading.Lock()
+
 # Reconstructed process views, keyed by slug. The home page computes exactly what
 # a click needs and used to throw it away, so opening a process re-ran the gather
 # the overview had just finished — the same two seconds, twice, and the second one
@@ -106,7 +108,7 @@ def _warm_model(cfg: Config) -> None:
 def _run_sync_job(cfg: Config, job_id: str) -> None:
     """Run one incremental sync on a worker thread."""
     from muster import incremental
-    from muster.connectors.gmail import GmailConnector
+    from muster.connectors.gmail import GmailAuthError, GmailConnector, GmailUnavailable
     from muster.locking import LockHeld, sync_lock
 
     state, result, error = "done", None, None
@@ -122,6 +124,11 @@ def _run_sync_job(cfg: Config, job_id: str) -> None:
     except LockHeld:
         # The scheduled job got there first. Nothing went wrong.
         state, result = "skipped", "another sync is already running"
+    except (GmailAuthError, GmailUnavailable) as exc:
+        from muster.cli import record_mail_failure
+
+        record_mail_failure(conn, exc)
+        state, error = "failed", str(exc)
     except Exception as exc:  # noqa: BLE001 — surfaced to the caller, not raised
         log.exception("sync job %s failed", job_id)
         state, error = "failed", str(exc)
@@ -136,6 +143,40 @@ def _run_sync_job(cfg: Config, job_id: str) -> None:
     # summon, which is when somebody is waiting.
     if state == "done":
         _warm_views(cfg)
+
+
+def _run_sign_in(cfg: Config) -> None:
+    from muster.connectors.gmail import sign_in
+
+    try:
+        sign_in(cfg.gmail.credentials_path, cfg.gmail.token_path)
+    except Exception as exc:  # noqa: BLE001 — the problem stays on screen
+        log.warning("sign-in did not complete: %s", exc)
+        return
+    finally:
+        _signing_in.release()
+    with _jobs_lock:
+        job_id = f"sync-{len(_jobs) + 1}-{int(time.time())}"
+        _jobs[job_id] = {
+            "id": job_id, "state": "running", "started_at": time.time(),
+            "result": None, "error": None,
+        }
+    _run_sync_job(cfg, job_id)
+
+
+def _sync_problems(conn: sqlite3.Connection) -> list[dict]:
+    """Sources that are not syncing, for the panel to say so plainly."""
+    from muster import syncstate
+
+    found = []
+    for source in ("gmail", "file"):
+        state = syncstate.get(conn, source)
+        if state and state.error:
+            found.append({
+                "source": source, "kind": state.error_kind,
+                "message": state.error, "since": state.error_at,
+            })
+    return found
 
 
 def _run_extract_job(cfg: Config, job_id: str, slug: str) -> None:
@@ -977,6 +1018,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 "missing": totals["missing"] or 0,
                 "last_sync": state.last_sync if state else None,
                 "last_result": state.last_result if state else None,
+                "problems": _sync_problems(conn),
                 "embedding_ready": _model_ready.is_set(),
             },
         }
@@ -1330,6 +1372,18 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             }
         background.add_task(_run_sync_job, cfg, job_id)
         return {"job": job_id, "state": "running", "started": True}
+
+    @app.post("/sync/sign-in")
+    def sync_sign_in(background: BackgroundTasks) -> dict:
+        """Open Google's sign-in in the browser, then catch up.
+
+        The panel's way out of an expired sign-in, which otherwise needs a
+        terminal. One at a time, and it gives up on its own if nobody finishes.
+        """
+        if not _signing_in.acquire(blocking=False):
+            return {"started": False}
+        background.add_task(_run_sign_in, cfg)
+        return {"started": True}
 
     @app.get("/sync/jobs/{job_id}")
     def sync_job(job_id: str) -> dict:

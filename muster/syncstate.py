@@ -18,11 +18,15 @@ class SyncState:
     cursor: str | None
     last_sync: str | None
     last_result: str | None
+    error: str | None = None
+    error_kind: str | None = None  # 'auth' needs the owner; 'other' may pass
+    error_at: str | None = None
 
 
 def get(conn: sqlite3.Connection, source: str, account: str = "") -> SyncState | None:
     row = conn.execute(
-        "SELECT source, account, cursor, last_sync, last_result FROM sync_state"
+        "SELECT source, account, cursor, last_sync, last_result, error, error_kind,"
+        " error_at FROM sync_state"
         " WHERE source = ? AND account = ?",
         (source, account),
     ).fetchone()
@@ -44,11 +48,38 @@ def set_cursor(
         ON CONFLICT (source, account) DO UPDATE SET
             cursor = excluded.cursor,
             last_sync = excluded.last_sync,
-            last_result = excluded.last_result
+            last_result = excluded.last_result,
+            error = NULL, error_kind = NULL, error_at = NULL
         """,
         (source, account, cursor, datetime.now(UTC).isoformat(timespec="seconds"), result),
     )
     conn.commit()
+
+
+def set_error(
+    conn: sqlite3.Connection, source: str, error: str, *, kind: str = "other", account: str = ""
+) -> bool:
+    """Record why a run failed. True if this is news.
+
+    Leaves the cursor and ``last_sync`` alone: both describe the last run that
+    worked, which is exactly what a recovery needs to know. ``error_at`` is when
+    the trouble started, not the latest time it was noticed.
+    """
+    before = get(conn, source, account)
+    conn.execute(
+        """
+        INSERT INTO sync_state (source, account, error, error_kind, error_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT (source, account) DO UPDATE SET
+            error = excluded.error,
+            error_kind = excluded.error_kind,
+            error_at = CASE WHEN sync_state.error_kind = excluded.error_kind
+                            THEN sync_state.error_at ELSE excluded.error_at END
+        """,
+        (source, account, error, kind, datetime.now(UTC).isoformat(timespec="seconds")),
+    )
+    conn.commit()
+    return before is None or before.error_kind != kind
 
 
 def highest_indexed_history_id(conn: sqlite3.Connection) -> str | None:

@@ -69,6 +69,7 @@ class FakeGmail:
 
     def fetch(self, query=None, **kwargs):
         self.calls.append("messages.list")
+        self.query = query
         skip = kwargs.get("skip")
         for message in self._listing:
             if skip and skip(message.source_uid):
@@ -140,7 +141,8 @@ def test_expired_cursor_falls_back_to_a_listing(conn, cfg) -> None:
     assert outcome.mode == "fallback"
     assert "messages.list" in connector.calls
     assert outcome.counts.created == len(messages)
-    # Read after the listing: anything that arrived during it is already held.
+    # Read before the listing: anything arriving during it belongs to the next run.
+    assert connector.calls.index("getProfile") < connector.calls.index("messages.list")
     assert syncstate.get(conn, "gmail").cursor == "900"
     assert "history expired" in outcome.summary()
 
@@ -216,3 +218,49 @@ def test_a_message_added_then_deleted_is_not_fetched(conn, cfg) -> None:
     syncstate.set_cursor(conn, "gmail", "100")
     incremental.sync(conn, cfg, connector)
     assert connector.fetched == []
+
+
+def test_the_fallback_reaches_back_to_the_last_run_that_worked(conn, cfg) -> None:
+    """Seven days is no use when the sync has been broken for a month."""
+    syncstate.set_cursor(conn, "gmail", "1")
+    conn.execute("UPDATE sync_state SET last_sync = '2026-11-17T02:28:01+00:00'")
+    connector = FakeGmail(expired=True)
+
+    incremental.sync(conn, cfg, connector)
+
+    assert connector.query == "after:2026/11/16"
+
+
+def test_a_query_with_its_own_dates_is_left_alone() -> None:
+    when = "2026-11-17T02:28:01+00:00"
+    assert incremental.catch_up_query("after:2020/01/01", when) == "after:2020/01/01"
+    assert incremental.catch_up_query("newer_than:7d -is:chat", when) == (
+        "after:2026/11/16 -is:chat"
+    )
+    assert incremental.catch_up_query("newer_than:7d", None) == "newer_than:7d"
+
+
+def test_losing_the_network_mid_run_does_not_move_the_cursor(conn, cfg) -> None:
+    """Otherwise the messages not reached are never asked for again."""
+    from muster.connectors.gmail import GmailUnavailable
+
+    class Dies(FakeGmail):
+        def fetch_ids(self, ids, *, skip=None):
+            yield _messages(1)[0]
+            raise GmailUnavailable("network down")
+
+    syncstate.set_cursor(conn, "gmail", "100")
+    with pytest.raises(GmailUnavailable):
+        incremental.sync(conn, cfg, Dies(added=["a", "b"], history_id="200"))
+    assert syncstate.get(conn, "gmail").cursor == "100"
+
+
+def test_an_error_is_news_once_and_cleared_by_success(conn) -> None:
+    syncstate.set_cursor(conn, "gmail", "100", result="ok")
+    assert syncstate.set_error(conn, "gmail", "sign in", kind="auth") is True
+    assert syncstate.set_error(conn, "gmail", "sign in", kind="auth") is False
+    state = syncstate.get(conn, "gmail")
+    assert (state.error_kind, state.cursor, state.last_result) == ("auth", "100", "ok")
+
+    syncstate.set_cursor(conn, "gmail", "101")
+    assert syncstate.get(conn, "gmail").error is None

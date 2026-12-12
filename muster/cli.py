@@ -66,7 +66,7 @@ def _run_incremental(*, quiet: bool, hold_lock: bool = True) -> int:
     a confusing way to describe a process blocking on its own lock.
     """
     from muster import incremental
-    from muster.connectors.gmail import GmailAuthError, GmailConnector
+    from muster.connectors.gmail import GmailAuthError, GmailConnector, GmailUnavailable
     from muster.locking import LockHeld, sync_lock
 
     cfg = load_config()
@@ -81,7 +81,8 @@ def _run_incremental(*, quiet: bool, hold_lock: bool = True) -> int:
     except LockHeld:
         typer.echo("another sync is already running; nothing to do")
         return 0
-    except GmailAuthError as exc:
+    except (GmailAuthError, GmailUnavailable) as exc:
+        record_mail_failure(conn, exc)
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
     finally:
@@ -92,9 +93,35 @@ def _run_incremental(*, quiet: bool, hold_lock: bool = True) -> int:
     return outcome.counts.created
 
 
+def record_mail_failure(conn, exc: Exception) -> None:
+    """Write down why mail is not syncing, and say so once if only you can fix it."""
+    from muster import scheduling, syncstate
+    from muster.connectors.gmail import GmailAuthError
+
+    auth = isinstance(exc, GmailAuthError)
+    news = syncstate.set_error(conn, "gmail", str(exc), kind="auth" if auth else "other")
+    if auth and news:
+        scheduling.notify("Muster stopped reading your email", "Open Muster to sign in to Google again.")
+
+
+@sync_app.command("sign-in")
+def sync_sign_in() -> None:
+    """Sign in to Google in your browser. Needed once, and if access expires."""
+    from muster.connectors.gmail import GmailAuthError, GmailUnavailable, sign_in
+
+    cfg = load_config()
+    cfg.ensure_dirs()
+    try:
+        sign_in(cfg.gmail.credentials_path, cfg.gmail.token_path)
+    except (GmailAuthError, GmailUnavailable) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    typer.echo("signed in")
+
+
 @schedule_app.command("install")
 def schedule_install() -> None:
-    """Install the launchd agent that syncs every 15 minutes."""
+    """Install the launchd agent that syncs in the background."""
     from muster import scheduling
 
     cfg = load_config()
@@ -143,14 +170,18 @@ def schedule_run() -> None:
         typer.echo(f"skipped: on battery at {power.percent}%")
         return
 
+    scheduling.end_if_stuck()
+
     # Held for the whole pass, not probed and released. A first walk of a large
-    # Documents folder runs far longer than the fifteen-minute timer, so without
+    # Documents folder runs far longer than the timer, so without
     # this the next run starts on top of the last one — both walking the same
     # tree and writing the same rows.
     try:
         with sync_lock(cfg.lock_path):
-            created = _run_incremental(quiet=False, hold_lock=False)
-            created += _run_file_pass()
+            # Each half on its own. Mail goes first, and for a month a mail
+            # problem meant files were not indexed either.
+            _attempt("mail", lambda: _run_incremental(quiet=False, hold_lock=False))
+            _attempt("files", _run_file_pass)
 
             # Asked of the index, not of this run. "Did this pass create
             # anything" is a different question from "is anything unembedded",
@@ -172,7 +203,7 @@ def schedule_run() -> None:
             if pending:
                 # Bounded per run. A first pass over a large index has hundreds
                 # of thousands of chunks waiting, and embedding all of them in
-                # one go would hold the sync lock for hours — every fifteen
+                # one go would hold the sync lock for hours — every few
                 # minutes, forever, is a better shape for the same work.
                 batch = min(pending, EMBED_PER_RUN)
                 typer.echo(f"embedding {batch} of {pending} chunks awaiting vectors")
@@ -181,19 +212,59 @@ def schedule_run() -> None:
                 typer.echo("no chunks awaiting vectors")
     except LockHeld:
         # Not a failure. A backfill that runs for hours would otherwise have a
-        # new run stacked on it every fifteen minutes.
+        # new run stacked on it every couple of minutes.
         typer.echo("skipped: another sync holds the lock")
         return
+
+
+def _attempt(what: str, work) -> None:
+    """Run one half of a pass. Its failure is reported, never passed on."""
+    try:
+        work()
+    except typer.Exit:
+        pass  # already explained by whatever raised it
+    except Exception:  # noqa: BLE001 — the other half still has to run
+        logging.getLogger("muster.sync").exception("the %s pass failed", what)
+
+
+# Folders move far less often than files, and mapping them walks the whole home
+# directory, so once an hour rather than on every pass.
+FOLDER_MAP_SECONDS = 3600
+
+
+def _map_folders(conn, cfg, *, only_if_stale: bool = False) -> int:
+    """Refresh the jump-to map of directories. Returns how many were found."""
+    from datetime import UTC, datetime
+
+    from muster.connectors.files import DEFAULT_EXCLUDED_DIRS
+    from muster.folders import replace_all, scan
+
+    if only_if_stale:
+        seen = conn.execute("SELECT max(seen_at) FROM folders").fetchone()[0]
+        if seen:
+            age = datetime.now(UTC) - datetime.fromisoformat(seen)
+            if age.total_seconds() < FOLDER_MAP_SECONDS:
+                return 0
+    excluded = {d.lower() for d in (*DEFAULT_EXCLUDED_DIRS, *cfg.files.excluded_dirs)}
+    return replace_all(
+        conn, scan(cfg.files.folder_roots, excluded, max_depth=cfg.files.folder_depth)
+    )
 
 
 def _run_file_pass() -> int:
     """The incremental filesystem pass, for the scheduled job.
 
     Unchanged files cost a stat each and nothing else, so walking Documents and
-    Downloads every fifteen minutes is cheap enough to be unremarkable.
+    Downloads this often is cheap enough to be unremarkable.
+
+    Deletions and folders are reconciled here too. They used to happen only when
+    somebody ran `muster sync files` by hand, so a deleted file stayed in the
+    results, and a new folder stayed out of them, until they did.
     """
+    from muster import syncstate
     from muster.connectors.files import FileConnector
     from muster.fileingest import ingest_file
+    from muster.missing import sweep_files
 
     cfg = load_config()
     if not cfg.files.roots:
@@ -205,9 +276,11 @@ def _run_file_pass() -> int:
         extra_excluded_dirs=cfg.files.excluded_dirs,
     )
     conn = db.connect(cfg.db_path)
-    created = 0
+    created = marked = restored = 0
+    seen_paths: set[str] = set()
     try:
         for record in connector.walk():
+            seen_paths.add(record.source_uid)
             try:
                 result = ingest_file(conn, record)
             except Exception:  # noqa: BLE001 — one file must not end the pass
@@ -215,9 +288,24 @@ def _run_file_pass() -> int:
                 continue
             if result.created or result.updated:
                 created += 1
+        marked, restored, _trashed = sweep_files(
+            conn, [Path(r) for r in connector.stats.roots_read], seen_paths=seen_paths
+        )
+        _map_folders(conn, cfg, only_if_stale=True)
+
+        summary = f"{created} new or changed of {connector.stats.seen} seen"
+        if marked:
+            summary += f", {marked} gone"
+        if restored:
+            summary += f", {restored} back"
+        if connector.stats.roots_denied:
+            denied = ", ".join(connector.stats.roots_denied)
+            syncstate.set_error(conn, "file", f"macOS denied access to {denied}", kind="auth")
+        else:
+            syncstate.set_cursor(conn, "file", None, result=summary)
     finally:
         conn.close()
-    typer.echo(f"files: {created} new or changed of {connector.stats.seen} seen")
+    typer.echo(f"files: {summary}")
     return created
 
 
@@ -790,7 +878,7 @@ def sync_gmail(
 ) -> None:
     """Fetch messages from Gmail and index them."""
     from muster.categories import parse_selection
-    from muster.connectors.gmail import GmailAuthError, GmailConnector
+    from muster.connectors.gmail import GmailAuthError, GmailConnector, GmailUnavailable
 
     cfg = load_config()
     cfg.ensure_dirs()
@@ -808,7 +896,7 @@ def sync_gmail(
             connector, cfg, query=query or cfg.gmail.query, limit=limit, quiet=quiet,
             exclude_categories=excluded,
         )
-    except GmailAuthError as exc:
+    except (GmailAuthError, GmailUnavailable) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
 
@@ -901,16 +989,9 @@ def sync_files(
 
     folders_found = 0
     if not roots:
-        from muster.connectors.files import DEFAULT_EXCLUDED_DIRS
-        from muster.folders import replace_all, scan
-
-        excluded = {d.lower() for d in (*DEFAULT_EXCLUDED_DIRS, *cfg.files.excluded_dirs)}
         conn = db.connect(cfg.db_path)
         try:
-            folders_found = replace_all(
-                conn,
-                scan(cfg.files.folder_roots, excluded, max_depth=cfg.files.folder_depth),
-            )
+            folders_found = _map_folders(conn, cfg)
         finally:
             conn.close()
 

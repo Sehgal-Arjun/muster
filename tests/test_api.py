@@ -635,9 +635,20 @@ def test_home_has_the_documented_shape_with_no_processes(client) -> None:
     assert set(body) == {"processes", "index", "warming"}
     assert body["processes"] == []
     assert set(body["index"]) == {
-        "documents", "missing", "last_sync", "last_result", "embedding_ready",
+        "documents", "missing", "last_sync", "last_result", "problems", "embedding_ready",
     }
     assert body["index"]["documents"] > 0
+    assert body["index"]["problems"] == []
+
+
+def test_home_says_when_a_source_has_stopped_syncing(client, conn) -> None:
+    """A month of mail once went missing without a word anywhere on screen."""
+    from muster import syncstate
+
+    syncstate.set_error(conn, "gmail", "sign in again", kind="auth")
+    (problem,) = client.get("/home").json()["index"]["problems"]
+    assert (problem["source"], problem["kind"]) == ("gmail", "auth")
+    assert problem["since"]
 
 
 def test_home_lists_a_process_it_has_not_reconstructed_yet(client, conn, cfg) -> None:
