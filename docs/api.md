@@ -90,6 +90,8 @@ user cannot tell why "september 2024" returned nothing from August.
   "category": null,
   "attachment_count": 0,
   "content_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+  "path": null,
+  "priority": null,
   "preview": true,
   "sources": [
     { "doc_id": 2391, "source": "gmail", "source_uid": "19aa00bb11cc22dd#att18",
@@ -309,6 +311,15 @@ references the hash; `application/octet-stream` and the bare hash when nothing
 does. `?download=1` switches to `Content-Disposition: attachment`.
 
 **Range requests are supported** — without them a PDF viewer refuses to stream.
+
+---
+
+## `GET /priorities`, `POST /priorities`
+
+Folders and files whose contents come first when they match a search. They change
+order, never what matches. Post `{"path": "/abs/path"}` to add one, with
+`"on": false` to remove it; both return `{"paths": [...]}`. A hit's `priority` is
+the path that covers it, or null.
 
 ---
 
