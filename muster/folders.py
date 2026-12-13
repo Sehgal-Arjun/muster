@@ -23,6 +23,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from muster.connectors.files import DEFAULT_EXCLUDED_SUFFIXES
+
 log = logging.getLogger(__name__)
 
 # Deep trees are almost never what someone means by "take me to the folder",
@@ -131,6 +133,9 @@ def scan(
             dirnames[:] = [
                 d for d in dirnames
                 if d.lower() not in excluded
+                # A folder to the filesystem, a single file to a person. The
+                # insides of an app are nowhere anybody means to go.
+                and not d.lower().endswith(DEFAULT_EXCLUDED_SUFFIXES)
                 and not d.startswith(".")
                 and not _MACHINE_NAME.match(d)
             ]
@@ -333,12 +338,45 @@ def fuse(arms: list[list[tuple[int, Folder]]], limit: int) -> list[Folder]:
     return _fuse(arms, limit)
 
 
+def _sharing_words(
+    conn, words: list[str], found: list[tuple[int, Folder]]
+) -> list[tuple[int, Folder]]:
+    """Those of ``found`` whose path contains at least half the words typed.
+
+    Nearest is not near. Something is always closest, and cosine cannot say when
+    the closest is no good: "passport" scored Movies 0.54 and "sample test"
+    scored the folder it did mean 0.60, so no threshold separates them. A word in
+    common does. Meaning then does what it is good at, which is seeing past the
+    words that differ.
+    """
+    if not found:
+        return []
+    typed = {w.lower() for w in words if len(w) > 1}
+    if not typed:
+        return []
+    marks = ",".join("?" * len(found))
+    text = {
+        row[0]: f"{row[1]} {row[2]}".lower().split()
+        for row in conn.execute(
+            f"SELECT id, name_text, path_text FROM folders WHERE id IN ({marks})",
+            [folder_id for folder_id, _folder in found],
+        )
+    }
+    return [
+        (folder_id, folder)
+        for folder_id, folder in found
+        if 2 * sum(any(t.startswith(w) for t in text.get(folder_id, [])) for w in typed)
+        >= len(typed)
+    ]
+
+
 def suggest(conn, query: str, limit: int = 3, model_id: str | None = None) -> list[Folder]:
     """Directories a query might have meant, best first.
 
     Only for queries that look like a name. A sentence is a question about
     content, and answering it with a folder would be noise — which is the whole
-    reason this is separate from search.
+    reason this is separate from search. Nothing at all is the usual answer, and
+    the right one when no folder is called anything like it.
     """
     words = [w for w in _SPLIT.split(query.strip()) if w]
     if not words or len(words) > MAX_QUERY_WORDS:
@@ -349,7 +387,7 @@ def suggest(conn, query: str, limit: int = 3, model_id: str | None = None) -> li
     depth = max(limit * 4, 12)
     arms = [_word_arm(conn, words, depth)]
     if model_id:
-        meaning = _meaning_arm(conn, query, model_id, depth)
+        meaning = _sharing_words(conn, words, _meaning_arm(conn, query, model_id, depth))
         if meaning:
             arms.append(meaning)
     return _fuse(arms, limit)
