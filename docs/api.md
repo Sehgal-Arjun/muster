@@ -314,6 +314,13 @@ does. `?download=1` switches to `Content-Disposition: attachment`.
 
 ---
 
+## `POST /wake`
+
+Called when the panel opens. Reads the model and vectors back into memory in the
+background, so the next search does not wait for the disk. Returns at once.
+
+---
+
 ## `GET /priorities`, `POST /priorities`
 
 Folders and files whose contents come first when they match a search. They change

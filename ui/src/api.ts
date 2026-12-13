@@ -435,6 +435,9 @@ async function get<T>(path: string, params?: Record<string, unknown>): Promise<T
 }
 
 export const api = {
+  /** Have the server read itself back into memory before it is needed. */
+  wake: () => post<{ waking: boolean }>("/wake"),
+
   /** Put a folder or file first whenever it matches, or stop. */
   prioritise: (path: string, on: boolean) =>
     postJson<{ paths: string[] }>("/priorities", { path, on }),

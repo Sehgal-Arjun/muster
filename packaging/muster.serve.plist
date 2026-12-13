@@ -44,7 +44,10 @@
     <key>WorkingDirectory</key>
     <string>__REPO__</string>
 
+    <!-- Interactive, because somebody is looking at a search box when this is
+         asked anything. As Background, macOS throttled its disk reads and CPU,
+         and the first search after a while idle took eighteen seconds. -->
     <key>ProcessType</key>
-    <string>Background</string>
+    <string>Interactive</string>
 </dict>
 </plist>
