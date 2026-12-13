@@ -30,7 +30,8 @@ const GROUPS: Array<[string, Array<[string, string]>]> = [
     ["⌘1 ⌘2 ⌘3", "hybrid, keyword or vector"],
   ]],
   ["Reading", [
-    ["↑ ↓ j k", "scroll, then into the attachments"],
+    ["↑ ↓", "scroll, then into the attachments"],
+    ["page ↑ ↓", "scroll a page"],
     ["↵", "open the selected attachment"],
     ["⌘C", "copy the body"],
     ["⌘D", "settle the item this came from"],

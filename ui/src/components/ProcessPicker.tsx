@@ -85,10 +85,10 @@ export function ProcessPicker({
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const list = proposals ?? rows;
-      if (event.key === "ArrowDown" || event.key === "j") {
+      if (event.key === "ArrowDown") {
         event.preventDefault();
-        setSelected((i) => Math.min(i + 1, list.length - 1));
-      } else if (event.key === "ArrowUp" || event.key === "k") {
+        setSelected((i) => Math.max(0, Math.min(i + 1, list.length - 1)));
+      } else if (event.key === "ArrowUp") {
         event.preventDefault();
         setSelected((i) => Math.max(i - 1, 0));
       } else if (event.key === " " && proposals) {
