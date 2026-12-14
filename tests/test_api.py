@@ -1139,7 +1139,7 @@ def test_waking_returns_before_the_work_is_done(client, monkeypatch) -> None:
         return []
 
     monkeypatch.setattr("muster.search.vector_search", slow)
-    assert client.post("/wake").json() == {"waking": True}
+    assert client.post("/wake").json() == {"waking": True, "problems": []}
     assert started.wait(5)
     # A second summon while the first is still at it does not double the work.
     assert client.post("/wake").status_code == 200

@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api, type Attachment, type DocResponse } from "../api";
 import { mockDoc, mockFileDoc } from "../mock";
 import { Highlight, queryTerms } from "./Highlight";
+import { shortDate } from "../dates";
 import { MessageBody } from "./MessageBody";
 import { Icon } from "./Icon";
+import { display, folderOf } from "../paths";
 
 const USE_MOCK = import.meta.env.VITE_USE_MOCK === "1";
 
@@ -86,7 +88,6 @@ export function DocView({
   keys = true,
   onOpen,
   onExit,
-  onDoc,
 }: {
   view: View;
   /** The query that produced this document, for highlighting. */
@@ -99,8 +100,6 @@ export function DocView({
   keys?: boolean;
   onOpen: (next: View) => void;
   onExit: () => void;
-  /** So the footer can name the keys accurately for what is on screen. */
-  onDoc?: (doc: DocResponse | null) => void;
 }) {
   const [doc, setDoc] = useState<DocResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -110,6 +109,9 @@ export function DocView({
   // Set when a message turns out to have no HTML part; the indexed text is
   // then the only thing there is to show.
   const [plainOnly, setPlainOnly] = useState(false);
+  // Addresses, paths, dates and the rest of the thread. Asked for rather than
+  // always there: they stood between the reader and the document.
+  const [details, setDetails] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const terms = useMemo(() => queryTerms(query), [query]);
@@ -121,6 +123,7 @@ export function DocView({
     setError(null);
     setAttachSel(null);
     setPlainOnly(false);
+    setDetails(false);
     if (view.kind !== "doc") return;
     if (USE_MOCK) {
       setDoc(view.id === mockFileDoc.id ? mockFileDoc : mockDoc);
@@ -131,7 +134,6 @@ export function DocView({
       .then((body) => {
         if (!live) return;
         setDoc(body);
-        onDoc?.(body);
       })
       .catch((cause) =>
         live && setError(cause instanceof ApiError ? cause.message : String(cause)),
@@ -139,7 +141,7 @@ export function DocView({
     return () => {
       live = false;
     };
-  }, [view, onDoc]);
+  }, [view]);
 
   // Jump to the first match, so a hit buried on page four is not something the
   // reader has to go hunting for. Falls back to the top when nothing matched.
@@ -234,6 +236,12 @@ export function DocView({
       // what is open, because nothing else wants them.
       if (!keys && !meta) return;
 
+      if (meta && event.key.toLowerCase() === "i") {
+        event.preventDefault();
+        setDetails((on) => !on);
+        return;
+      }
+
       if (meta && event.key.toLowerCase() === "o") {
         event.preventDefault();
         void openExternally();
@@ -323,6 +331,7 @@ export function DocView({
   if (!doc) return <div className="doc doc-loading dim">Loading…</div>;
 
   const provenance = doc.provenance;
+  const thread = doc.thread?.count ?? 0;
   const isMessage = doc.mime === "message/rfc822" && !!doc.blob;
   const showPdf = isPdf(doc.mime) && doc.blob;
   const showImage = isImage(doc.mime) && doc.blob;
@@ -332,7 +341,17 @@ export function DocView({
       <header className="doc-head">
         <h1 className="doc-title">{doc.title || "(no subject)"}</h1>
 
-        <div className="doc-fields">
+        <div className="doc-from">
+          <span className="doc-who" title={provenance?.path}>
+            {provenance ? folderOf(provenance.path) : doc.sender?.name || doc.sender?.address}
+          </span>
+          <span>{shortDate(doc.date)}</span>
+          <button className="link" onClick={() => setDetails(!details)} title="⌘I">
+            {details ? "Less" : thread > 1 ? `Details · ${thread} in thread` : "Details"}
+          </button>
+        </div>
+
+        {details && <div className="doc-fields">
           {doc.sender && (
             <Field label="From" value={
               doc.sender.name
@@ -352,7 +371,7 @@ export function DocView({
             // mtime is a lie often enough to be worth labelling as one.
             hint={doc.date_source !== "header" ? doc.date_source : undefined}
           />
-          {provenance && <Field label="Path" value={provenance.path} mono />}
+          {provenance && <Field label="Path" value={display(provenance.path)} title={provenance.path} mono />}
           {provenance?.created && <Field label="Created" value={longDate(provenance.created)} />}
           {provenance?.modified && <Field label="Modified" value={longDate(provenance.modified)} />}
           {provenance?.size_bytes != null && (
@@ -369,9 +388,9 @@ export function DocView({
           {provenance?.downloaded_date && (
             <Field label="Downloaded" value={longDate(provenance.downloaded_date)} />
           )}
-        </div>
+        </div>}
 
-        {doc.thread && doc.thread.count > 1 && (
+        {details && doc.thread && thread > 1 && (
           <div className="thread">
             <span className="dim">Thread · {doc.thread.count} messages</span>
             <ol className="thread-list">
@@ -396,14 +415,12 @@ export function DocView({
 
       {attachments.length > 0 && (
         <section className="attachments">
-          <div className="doc-sub dim">
-            {attachments.length} attachment{attachments.length > 1 ? "s" : ""}
-          </div>
           <ul className="attachment-list">
             {attachments.map((attachment, index) => (
               <li
                 key={attachment.content_hash + index}
                 className={`attachment${index === attachSel ? " selected" : ""}`}
+                title={attachment.mime ?? "unknown type"}
                 onMouseMove={() => setAttachSel(index)}
                 onClick={() => preview(attachment)}
               >
@@ -411,11 +428,10 @@ export function DocView({
                 <span className="attachment-name">
                   {attachment.filename || "(unnamed)"}
                 </span>
-                <span className="dim">{attachment.mime ?? "unknown type"}</span>
                 <span className="dim">{bytes(attachment.bytes)}</span>
                 {attachment.doc_id == null && (
-                  <span className="chip" title="No text was extracted from this file">
-                    not indexed
+                  <span className="dim" title="No text was extracted from this file">
+                    not searchable
                   </span>
                 )}
               </li>

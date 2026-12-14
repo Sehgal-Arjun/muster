@@ -299,6 +299,15 @@ export interface HomeProcess {
   pending: boolean;
 }
 
+/** A source that has stopped syncing, and why. */
+export interface SyncProblem {
+  source: "gmail" | "file";
+  /** "auth" needs the owner to do something; anything else may pass. */
+  kind: string | null;
+  message: string;
+  since: string | null;
+}
+
 export interface HomeView {
   processes: HomeProcess[];
   /** Some process has not been reconstructed yet: ask again shortly. */
@@ -436,7 +445,10 @@ async function get<T>(path: string, params?: Record<string, unknown>): Promise<T
 
 export const api = {
   /** Have the server read itself back into memory before it is needed. */
-  wake: () => post<{ waking: boolean }>("/wake"),
+  wake: () => post<{ waking: boolean; problems: SyncProblem[] }>("/wake"),
+
+  /** Open Google's sign-in in the browser. Mail catches up once it is done. */
+  signIn: () => post<{ started: boolean }>("/sync/sign-in"),
 
   /** Put a folder or file first whenever it matches, or stop. */
   prioritise: (path: string, on: boolean) =>

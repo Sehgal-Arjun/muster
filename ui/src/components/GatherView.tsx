@@ -44,6 +44,7 @@ export function GatherView({
    */
   onOpenDoc: (docId: number, item?: OpenItem) => void;
 }) {
+  const [showNotes, setShowNotes] = useState(false);
   const [view, setView] = useState<ProcessView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState(0);
@@ -268,6 +269,11 @@ export function GatherView({
   const blind = unexamined >= view.gather.size && view.gather.size > 0;
   const partial = unexamined > 0 && !blind;
 
+  const notes = [
+    counts.open_without_candidates, counts.not_obliged, counts.asks_skipped,
+    view.gather.seed_only,
+  ].filter((n) => n > 0).length;
+
   const grouped = KIND_ORDER.map((kind) => ({
     kind,
     items: items.filter((i) => i.kind === kind),
@@ -301,13 +307,6 @@ export function GatherView({
 
         {/* Loud uncertainty. A silent omission is the dangerous failure. */}
         <div className="gather-caveats">
-          {counts.open_without_candidates > 0 && (
-            <div className="caveat">
-              {counts.open_without_candidates} of {counts.requests_open} open items have no
-              record of fulfilment anywhere in the archive — those were likely done
-              somewhere this index cannot see.
-            </div>
-          )}
           {counts.documents_unread > 0 && (
             <div className="caveat warn">
               {counts.documents_unread} document
@@ -337,6 +336,28 @@ export function GatherView({
               )}
             </div>
           )}
+          {view.gather.capped && (
+            <div className="caveat warn">
+              Capped at {view.gather.size}; {view.gather.dropped} older documents were
+              excluded.
+            </div>
+          )}
+          {/* What qualifies the figures rather than contradicts them. A click
+              away, so the warnings above are not one of seven paragraphs. */}
+          {notes > 0 && (
+            <button className="link" onClick={() => setShowNotes(!showNotes)}>
+              {showNotes ? "Hide notes" : `${notes} note${notes > 1 ? "s" : ""} on these figures`}
+            </button>
+          )}
+          {showNotes && (
+            <>
+          {counts.open_without_candidates > 0 && (
+            <div className="caveat">
+              {counts.open_without_candidates} of {counts.requests_open} open items have no
+              record of fulfilment anywhere in the archive — those were likely done
+              somewhere this index cannot see.
+            </div>
+          )}
           {counts.not_obliged > 0 && (
             <div className="caveat">
               {counts.not_obliged} request{counts.not_obliged > 1 ? "s" : ""} left out as
@@ -357,11 +378,7 @@ export function GatherView({
               the search but no anchor, which usually means an anchor is missing.
             </div>
           )}
-          {view.gather.capped && (
-            <div className="caveat warn">
-              Capped at {view.gather.size}; {view.gather.dropped} older documents were
-              excluded.
-            </div>
+            </>
           )}
         </div>
       </header>
@@ -427,8 +444,6 @@ export function GatherView({
               <span className="gather-when">{shortDate(entry.date)}</span>
               <span className="gather-what">{entry.title || "(no subject)"}</span>
               <span className="dim gather-who">{entry.counterparty ?? entry.source}</span>
-              {/* Why it is here, on every line. */}
-              <span className="chip gather-reason">{entry.reason.replace(/^(anchor|edge):/, "")}</span>
             </li>
           ))}
         </ul>
@@ -467,14 +482,13 @@ function ItemRow({
         settled ? " settled" : ""
       }`}
       onClick={() => item.doc_ids[0] != null && onOpenDoc(item.doc_ids[0], item)}
-      title={item.detail ?? undefined}
+      title={[item.detail, `${item.doc_ids.length} document${item.doc_ids.length > 1 ? "s" : ""}`]
+        .filter(Boolean)
+        .join(" · ")}
     >
       <span className="gather-when">{item.when ? shortDate(item.when) : "—"}</span>
       <span className="gather-what">{item.what}</span>
       {item.counterparty && <span className="dim gather-who">{item.counterparty}</span>}
-      <span className="chip gather-reason">
-        {item.doc_ids.length} doc{item.doc_ids.length > 1 ? "s" : ""}
-      </span>
       <button
         className="settle"
         title="I did this (⌘D)"

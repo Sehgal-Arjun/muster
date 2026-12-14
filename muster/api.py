@@ -713,9 +713,13 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     @app.post("/wake")
     def wake(_db: None = Depends(require_db)) -> dict:
-        """The panel is open: get ready to be asked something. Returns at once."""
+        """The panel is open: get ready to be asked something. Returns at once.
+
+        Says what is not syncing as well, since this is what the panel calls each
+        time it opens, and /status reads the whole index to answer.
+        """
         _wake(cfg)
-        return {"waking": True}
+        return {"waking": True, "problems": _sync_problems(_connection(cfg))}
 
     @app.get("/priorities")
     def priorities_list(_db: None = Depends(require_db)) -> dict:

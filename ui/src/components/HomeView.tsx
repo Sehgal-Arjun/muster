@@ -122,22 +122,8 @@ export function HomeView({
     );
   }
 
-  const attention = home.processes.filter(
-    (p) => (p.open ?? 0) > 0 || (p.awaiting_confirmation ?? 0) > 0,
-  );
-
   return (
     <div className="doc home">
-      <header className="doc-head">
-        <h1 className="doc-title">Muster</h1>
-        <div className="home-index dim">
-          {home.index.documents.toLocaleString()} documents
-          {home.index.missing > 0 && ` · ${home.index.missing} originals gone`}
-          {home.index.last_sync && ` · synced ${shortDate(home.index.last_sync)}`}
-          {!home.index.embedding_ready && " · still starting up"}
-        </div>
-      </header>
-
       {home.processes.length === 0 ? (
         <div className="doc-note dim">
           No processes yet. Search for something, then press ⇥ to reconstruct it
@@ -145,16 +131,12 @@ export function HomeView({
         </div>
       ) : (
         <section className="gather-group">
-          <div className="doc-sub dim">
-            {attention.length > 0
-              ? `Needs attention · ${attention.length}`
-              : `Processes · ${home.processes.length}`}
-          </div>
           <ul className="gather-items">
             {home.processes.map((process, index) => (
               <li
                 key={process.slug}
                 className={`gather-row home-row${index === selected ? " selected" : ""}`}
+                title={process.documents === null ? undefined : `${process.documents} documents`}
                 onClick={() => onOpenProcess(process.slug)}
               >
                 <span className="gather-what">{process.name}</span>
@@ -162,25 +144,25 @@ export function HomeView({
                 {/* Still being reconstructed: say so, rather than showing zeros
                     that would read as "nothing outstanding". */}
                 {process.pending && (
-                  <span className="chip pending-chip">
+                  <span className="dim">
                     <span className="pulse" /> working it out…
                   </span>
                 )}
 
                 {(process.open ?? 0) > 0 && (
-                  <span className="chip home-open">
+                  <span className="home-open">
                     {process.open}
                     {/* An upper bound, not a count, until its judgements are made. */}
                     {process.estimated ? "+" : ""} open
                   </span>
                 )}
                 {(process.awaiting_confirmation ?? 0) > 0 && (
-                  <span className="chip contradicted">
+                  <span className="warn">
                     {process.awaiting_confirmation} to confirm
                   </span>
                 )}
                 {(process.extraction_pending ?? 0) > 0 && (
-                  <span className="chip contradicted">
+                  <span className="dim">
                     {process.extraction_pending} unread
                   </span>
                 )}
@@ -190,17 +172,19 @@ export function HomeView({
                 >
                   {process.next_deadline ? `due ${shortDate(process.next_deadline)}` : ""}
                 </span>
-                <span className="dim home-docs">
-                  {process.documents === null ? "" : `${process.documents} docs`}
-                </span>
               </li>
             ))}
           </ul>
         </section>
       )}
 
-      <div className="home-hint dim">
-        Start typing to search · ⇥ gather · ⌘P processes · ⌘H back here
+      <div
+        className="home-index"
+        title={home.index.missing > 0 ? `${home.index.missing} originals are gone from disk` : undefined}
+      >
+        {home.index.documents.toLocaleString()} documents
+        {home.index.last_sync && ` · synced ${shortDate(home.index.last_sync, { year: false })}`}
+        {!home.index.embedding_ready && " · still starting up"}
       </div>
     </div>
   );

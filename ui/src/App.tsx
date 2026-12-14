@@ -2,12 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiError,
   api,
-  type DocResponse,
   type FolderHit,
   type Hit,
   type Mode,
   type ProcessSummary,
   type SearchResponse,
+  type SyncProblem,
 } from "./api";
 import { mockSearchFor, mockStatus } from "./mock";
 import { Actions, type Action } from "./components/Actions";
@@ -160,6 +160,7 @@ export default function App() {
   // a search should never wait on it.
   const [blobDir, setBlobDir] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
+  const [problem, setProblem] = useState<SyncProblem | null>(null);
   /** Bumped to ask the same question again, when its answer has changed. */
   const [searchAgain, setSearchAgain] = useState(0);
   /**
@@ -179,8 +180,6 @@ export default function App() {
    * way out to the list.
    */
   const [stack, setStack] = useState<View[]>([]);
-  // What the document view is showing, so the footer can name the keys for it.
-  const [openDoc, setOpenDoc] = useState<DocResponse | null>(null);
   /** A directory the query might have meant. Never mixed into the results. */
   const [folder, setFolder] = useState<FolderHit | null>(null);
   /**
@@ -390,6 +389,19 @@ export default function App() {
    * A window `focus` listener is the belt to the event's braces: it also covers
    * focus arriving without a summon, such as clicking the panel back to front.
    */
+  /**
+   * On the way in: have the server read itself back into memory, learn what is
+   * not syncing, and find out now rather than at the first keystroke if there is
+   * no server at all.
+   */
+  const wake = useCallback(() => {
+    if (USE_MOCK) return;
+    api
+      .wake()
+      .then((body) => setProblem(body.problems[0] ?? null))
+      .catch(() => reviveServer());
+  }, [reviveServer]);
+
   useEffect(() => {
     if (USE_MOCK) return;
     const focus = () => {
@@ -424,10 +436,7 @@ export default function App() {
       setGatherSlug(null);
       setPicking(false);
       void refresh();
-      void api.wake().catch(() => {});
-      // Checked on the way in, so the first keystroke does not have to pay for
-      // discovering the server is absent.
-      void api.status().catch(() => reviveServer());
+      wake();
     };
     // Only focus, not clear: regaining focus by clicking the panel back to the
     // front should not throw away what is already typed in it.
@@ -437,12 +446,23 @@ export default function App() {
     );
     // The first summon is the mount, which fires no event.
     void refresh();
-    if (!USE_MOCK) void api.wake().catch(() => {});
+    wake();
     return () => {
       window.removeEventListener("focus", focus);
       void unlisten.then((stop) => stop());
     };
-  }, [refresh, reviveServer]);
+  }, [refresh, wake]);
+
+  /** Google's own page does the asking; this only opens it. */
+  const signIn = async () => {
+    try {
+      await api.signIn();
+      setFlash("Finish signing in in your browser");
+      setProblem(null);
+    } catch (cause) {
+      setFlash(`Could not start the sign-in: ${cause}`);
+    }
+  };
 
   const refreshProcesses = useCallback(async () => {
     if (USE_MOCK) return;
@@ -1171,7 +1191,6 @@ export default function App() {
       keys={!split}
       onOpen={(next) => setStack((current) => [...current, next])}
       onExit={back}
-      onDoc={setOpenDoc}
     />
   ) : null;
 
@@ -1180,7 +1199,7 @@ export default function App() {
         <input
           ref={inputRef}
           className="query"
-          placeholder="Search everything you have ever received…"
+          placeholder="Search"
           value={query}
           onChange={(event) => type(event.target.value)}
           spellCheck={false}
@@ -1215,16 +1234,18 @@ export default function App() {
 
   const footer = (
     <Footer
-      response={response}
+      response={gathering ? null : response}
       mode={mode}
       error={error}
-      reading={reading && !split}
-      readingMail={openDoc?.mime === "message/rfc822"}
-      gathering={gatherSlug !== null}
-      split={split}
+      problem={problem}
+      back={(reading && !split) || gathering || dropped.length > 0}
+      settles={gatherSlug !== null}
       sort={sort}
       pinned={pinned || dropped.length > 0}
       syncing={syncing}
+      onSignIn={() => void signIn()}
+      onActions={current && !gathering ? () => setShowActions(true) : undefined}
+      onKeys={() => setShowKeys(true)}
       onDrag={beginDrag}
     />
   );

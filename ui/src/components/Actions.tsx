@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Hit } from "../api";
+import { why } from "../why";
 
 export interface Action {
   id: string;
@@ -40,6 +41,7 @@ export function Actions({
       <div className="sheet" onClick={(event) => event.stopPropagation()}>
         <div className="sheet-head">
           {hit?.title ?? "Actions"}
+          {hit && <div className="sheet-why">{why(hit)}</div>}
         </div>
         <input
           ref={inputRef}

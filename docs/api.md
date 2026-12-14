@@ -317,7 +317,8 @@ does. `?download=1` switches to `Content-Disposition: attachment`.
 ## `POST /wake`
 
 Called when the panel opens. Reads the model and vectors back into memory in the
-background, so the next search does not wait for the disk. Returns at once.
+background, so the next search does not wait for the disk. Returns at once, with
+`problems`: the sources that are not syncing, in the same shape as in `/home`.
 
 ---
 
