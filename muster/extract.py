@@ -50,6 +50,13 @@ def is_text_bearing(mime: str | None, filename: str | None) -> bool:
 
 
 def extract_text(data: bytes, mime: str | None, filename: str | None) -> str:
+    """The text of a document, or nothing. Always text that can be stored."""
+    from muster.textclean import valid_unicode
+
+    return valid_unicode(_extract(data, mime, filename))
+
+
+def _extract(data: bytes, mime: str | None, filename: str | None) -> str:
     mime = (mime or "").lower()
     name = (filename or "").lower()
     try:

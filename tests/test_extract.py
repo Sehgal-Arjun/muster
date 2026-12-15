@@ -61,3 +61,20 @@ def test_extract_all_visits_every_process(conn, cfg, monkeypatch) -> None:
     )
     real("all")
     assert visited == ["one", "two"]
+
+
+def test_an_emoji_in_rtf_is_one_character_and_can_be_stored() -> None:
+    """RTF writes it as two halves; kept apart, they cannot be encoded at all."""
+    from muster.extract import extract_text
+
+    text = extract_text(rb"{\rtf1 Party \u-10180?\u-8311? at noon}", "application/rtf", "a.rtf")
+    assert "\U0001f389" in text
+    text.encode("utf-8")
+
+
+def test_half_a_character_is_replaced_not_fatal() -> None:
+    from muster.extract import extract_text
+
+    text = extract_text(rb"{\rtf1 Party \u-10180? at noon}", "application/rtf", "a.rtf")
+    assert "Party" in text and "noon" in text
+    text.encode("utf-8")
