@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type MessageBody as Body } from "../api";
 
 /**
@@ -9,9 +9,13 @@ import { api, type MessageBody as Body } from "../api";
  * gives a wall of repeated hostnames. The original is in the blob store, so it
  * can be shown properly.
  *
- * In a sandboxed frame with no permissions at all: the body is arbitrary HTML
- * from a stranger. The server strips everything executable before it gets here;
- * the sandbox is the second lock, so a mistake in the first is not the end of it.
+ * The body is arbitrary HTML from a stranger. The server strips everything
+ * executable before it gets here; the frame's sandbox, which allows no scripts,
+ * forms, popups or navigation, is the second lock, and a policy that loads
+ * nothing from anywhere is the third.
+ *
+ * Links in it do nothing: WebKit delivers no events from a frame that may not run
+ * scripts. ⌘O opens the message in Gmail, where they work.
  */
 export function MessageBody({ docId, onFallback }: { docId: number; onFallback: () => void }) {
   const [body, setBody] = useState<Body | null>(null);
@@ -45,9 +49,11 @@ export function MessageBody({ docId, onFallback }: { docId: number; onFallback: 
   const document = useMemo(() => {
     if (!body?.is_html) return "";
     return `<!doctype html><html><head><meta charset="utf-8">
+      <meta http-equiv="Content-Security-Policy"
+            content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
       <style>
-        html, body { margin: 0; padding: 14px 16px; background: #fff; color: #1c1c1e; }
-        body { font: 14px/1.6 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; }
+        html { margin: 0; background: #fff; color: #1c1c1e; }
+        body { margin: 0; padding: 14px 16px; height: auto !important; font: 14px/1.6 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; }
         img, table { max-width: 100% !important; height: auto; }
         table { width: auto !important; }
         a { color: #0645ad; }
@@ -55,20 +61,17 @@ export function MessageBody({ docId, onFallback }: { docId: number; onFallback: 
       </style></head><body>${body.html}</body></html>`;
   }, [body]);
 
-  // Grow to the content: a message in a fixed box that scrolls inside another
-  // scrolling view is the worst of both.
+  // As tall as the message: a fixed box that scrolls inside another scrolling
+  // view is the worst of both. Nothing in it loads late, so once on load is
+  // enough, and again when the panel changes width and the text reflows.
+  const fit = useCallback(() => {
+    const inner = frame.current?.contentDocument?.body;
+    if (inner) setHeight(Math.ceil(inner.getBoundingClientRect().height));
+  }, []);
   useEffect(() => {
-    if (!document) return;
-    const timer = setInterval(() => {
-      const inner = frame.current?.contentDocument?.body;
-      if (inner) setHeight(Math.min(inner.scrollHeight + 32, 4000));
-    }, 200);
-    const stop = setTimeout(() => clearInterval(timer), 3000);
-    return () => {
-      clearInterval(timer);
-      clearTimeout(stop);
-    };
-  }, [document]);
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  }, [fit]);
 
   if (!body) return <div className="doc-note dim">Loading the message…</div>;
   if (!body.is_html) return null;
@@ -81,8 +84,11 @@ export function MessageBody({ docId, onFallback }: { docId: number; onFallback: 
         style={{ height }}
         srcDoc={document}
         title="message"
-        // Nothing enabled. Not scripts, not forms, not same-origin.
-        sandbox=""
+        onLoad={fit}
+        // Same-origin so that its height can be read from out here, which it
+        // could not be before: every message was cut off at 320 pixels. Safe
+        // only because scripts are not allowed. Never add allow-scripts.
+        sandbox="allow-same-origin"
       />
       {body.images_removed > 0 && (
         <div className="doc-note dim">
