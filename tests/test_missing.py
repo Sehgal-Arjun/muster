@@ -200,3 +200,18 @@ def test_an_unreadable_file_is_not_treated_as_deleted(conn, tmp_path) -> None:
         assert _missing_since(conn, doc_id) is None
     finally:
         locked.chmod(0o755)
+
+
+def test_a_file_deleted_under_a_symlinked_root_is_noticed(conn, tmp_path) -> None:
+    from muster.connectors.files import FileConnector
+    from muster.fileingest import ingest_file
+    from muster.missing import sweep_files
+
+    real, link = tmp_path / "real", tmp_path / "link"
+    real.mkdir()
+    link.symlink_to(real)
+    (real / "a.txt").write_text("warehouse lease")
+    for record in FileConnector((str(link),)).walk():
+        ingest_file(conn, record)
+    (real / "a.txt").unlink()
+    assert sweep_files(conn, [link], seen_paths=set())[0] == 1

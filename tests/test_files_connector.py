@@ -469,3 +469,65 @@ def test_the_allowlist_runs_after_the_secret_check(tmp_path: Path) -> None:
     connector = FileConnector((str(tmp_path),))
     assert list(connector.walk()) == []
     assert connector.stats.excluded_secret == 1
+
+
+def _index(conn, root: Path, **kwargs):
+    return [ingest_file(conn, r, **kwargs) for r in FileConnector((str(root),)).walk()]
+
+
+def _found(conn, query: str) -> list[str]:
+    from muster.search import search
+
+    # No floor: with one document, every word is in every document.
+    return [hit.title for hit in search(conn, query, min_score=0)]
+
+
+def test_a_renamed_file_is_found_by_its_new_name(conn, tmp_path: Path) -> None:
+    old = tmp_path / "IMG_0001.txt"
+    old.write_text("nothing about what this is")
+    _index(conn, tmp_path)
+    old.rename(tmp_path / "Passport Scan.txt")
+    _index(conn, tmp_path)
+    assert _found(conn, "passport") == ["Passport Scan.txt"]
+
+
+def test_a_photo_with_only_a_name_is_found_by_the_new_one(conn, tmp_path: Path) -> None:
+    old = tmp_path / "IMG_0001.txt"
+    old.write_text("")
+    _index(conn, tmp_path)
+    old.rename(tmp_path / "boarding pass.txt")
+    _index(conn, tmp_path)
+    texts = [r[0] for r in conn.execute("SELECT text FROM chunks")]
+    assert texts == ["boarding pass.txt"]
+
+
+def test_changing_only_the_case_of_a_name_is_a_rename(conn, tmp_path: Path) -> None:
+    (tmp_path / "lease.txt").write_text("warehouse lease")
+    _index(conn, tmp_path)
+    (tmp_path / "lease.txt").rename(tmp_path / "Lease.txt")
+    _index(conn, tmp_path)
+    assert [r[0] for r in conn.execute("SELECT title FROM docs")] == ["Lease.txt"]
+
+
+def test_an_interrupted_file_is_not_taken_for_a_finished_one(
+    conn, tmp_path: Path, monkeypatch
+) -> None:
+    (tmp_path / "a.txt").write_text("warehouse lease")
+
+    def dies(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr("muster.fileingest._insert_chunks", dies)
+        with pytest.raises(KeyboardInterrupt):
+            _index(conn, tmp_path)
+    assert conn.execute("SELECT count(*) FROM docs").fetchone()[0] == 0
+    assert _index(conn, tmp_path)[0].created
+
+
+def test_force_reads_an_unchanged_file_again(conn, tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_text("warehouse lease")
+    _index(conn, tmp_path)
+    conn.execute("UPDATE chunks SET text = 'badly extracted'")
+    _index(conn, tmp_path, force=True)
+    assert "warehouse" in conn.execute("SELECT text FROM chunks").fetchone()[0]
