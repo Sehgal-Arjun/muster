@@ -21,6 +21,9 @@ from muster.connectors import RawMessage
 log = logging.getLogger(__name__)
 
 
+UNSENT_OR_HIDDEN = frozenset({"SPAM", "TRASH", "DRAFT"})
+
+
 @dataclass
 class Counts:
     """What a run did, in the terms the summary reports."""
@@ -69,6 +72,11 @@ def ingest_stream(
 
     for message in messages:
         counts.seen += 1
+        # A listing leaves spam and trash out; the history feed does not. A draft
+        # is saved as a new message every few seconds while it is being written.
+        if UNSENT_OR_HIDDEN & set(message.meta.get("labels") or ()):
+            counts.filtered += 1
+            continue
         if exclude_categories and is_excluded(message.meta.get("labels"), exclude_categories):
             counts.filtered += 1
             continue
