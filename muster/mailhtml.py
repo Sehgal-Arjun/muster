@@ -28,13 +28,21 @@ log = logging.getLogger(__name__)
 DANGEROUS_TAGS = (
     "script", "style", "iframe", "frame", "frameset", "object", "embed",
     "applet", "form", "input", "button", "select", "textarea", "link",
-    "meta", "base", "noscript", "svg", "math",
+    "meta", "base", "noscript", "svg", "math", "video", "audio", "template",
 )
 
 # Anything that runs on an event, plus the attributes that fetch.
 EVENT_ATTR = re.compile(r"^on", re.I)
-URL_ATTRS = ("href", "src", "action", "formaction", "background", "poster")
+LINK_ATTRS = ("href",)
 SAFE_SCHEMES = ("http:", "https:", "mailto:", "tel:", "cid:", "#")
+# Fetched without anybody clicking, so only what the message itself carries.
+LOADING_ATTRS = ("src", "background", "poster", "lowsrc", "dynsrc")
+CARRIED = ("cid:", "data:image/")
+# No safe form worth parsing for: a list of URLs, a beacon sent on click, and
+# two that submit a form there no longer is.
+DROPPED_ATTRS = ("srcset", "ping", "action", "formaction", "imagesrcset")
+# Everything in CSS that can fetch. A backslash can spell any of them.
+STYLE_FETCHES = re.compile(r"url\s*\(|image-set|image\s*\(|src\s*\(|@import|\\", re.I)
 
 
 @dataclass
@@ -82,37 +90,54 @@ def sanitise(source: str) -> Rendered:
         return Rendered(html="", is_html=False)
 
     try:
-        tree = lxml_html.fromstring(source)
+        # Bytes with the encoding pinned: a str that opens with an <?xml
+        # encoding="…"?> line is refused. A whole document, so there is always a
+        # root to remove things from.
+        parser = lxml_html.HTMLParser(encoding="utf-8", recover=True, remove_comments=True)
+        tree = lxml_html.document_fromstring(
+            source.encode("utf-8", errors="replace"), parser=parser
+        )
     except Exception as exc:  # noqa: BLE001
         log.warning("cannot parse message html: %s", exc)
         return Rendered(html="", is_html=False)
 
-    for element in tree.iter():
+    # A list: dropping an element while walking the tree ends the walk inside
+    # the piece that was dropped, and everything after it went unexamined.
+    for element in list(tree.iter()):
         tag = element.tag if isinstance(element.tag, str) else ""
-        if tag.lower() in DANGEROUS_TAGS:
+        if tag.lower() in DANGEROUS_TAGS and element.getparent() is not None:
             # drop_tree, not drop_tag: the contents of a <script> are the
             # dangerous part, and keeping them would paste code into the body.
             element.drop_tree()
 
     images_removed = 0
-    for element in tree.iter():
+    for element in list(tree.iter()):
         if not isinstance(element.tag, str):
             continue
+        beacon = False
         for name, value in list(element.attrib.items()):
-            if EVENT_ATTR.match(name):
+            attr = name.lower()
+            cleaned = re.sub(r"[\x00-\x20]+", "", value or "").lower()
+            if EVENT_ATTR.match(attr) or attr in DROPPED_ATTRS:
                 del element.attrib[name]
-                continue
-            if name.lower() in URL_ATTRS:
-                cleaned = (value or "").strip().replace("\n", "").replace("\t", "")
-                if not cleaned.lower().startswith(SAFE_SCHEMES):
-                    del element.attrib[name]
-        if element.tag.lower() == "img":
-            src = (element.get("src") or "").strip().lower()
-            # cid: and data: are carried in the message itself and cost nothing
-            # to show. Anything fetched over the network is a beacon.
-            if src.startswith(("http://", "https://")):
+            elif attr in LINK_ATTRS and not cleaned.startswith(SAFE_SCHEMES):
+                del element.attrib[name]
+            elif attr in LOADING_ATTRS and not cleaned.startswith(CARRIED):
+                del element.attrib[name]
+                beacon = beacon or bool(cleaned)
+            elif attr == "style" and STYLE_FETCHES.search(value or ""):
+                # The declaration that fetches, not the rest of the styling.
+                kept = [
+                    part for part in value.split(";")
+                    if part.strip() and not STYLE_FETCHES.search(part)
+                ]
+                element.set(name, ";".join(kept))
+                beacon = True
+        if beacon:
+            images_removed += 1
+            # An <img> with nothing to show is only an empty box.
+            if element.tag.lower() == "img":
                 element.drop_tree()
-                images_removed += 1
 
     # Links open outside; a message must never be able to replace the view it is
     # being read in.

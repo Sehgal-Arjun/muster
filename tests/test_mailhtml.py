@@ -86,3 +86,46 @@ def test_the_multipart_html_part_is_preferred() -> None:
     out = mailhtml.render(raw)
     assert out.is_html is True
     assert "rich version" in out.html
+
+
+def test_removing_one_element_does_not_spare_the_next() -> None:
+    """Dropping while walking ended the walk, so what followed was kept."""
+    out = mailhtml.render(_wrap(
+        "<div><form><p>x</p></form><script>alert(1)</script>"
+        "<iframe src='https://a.example'></iframe><object data='x'></object><p>end</p></div>"
+    )).html.lower()
+    assert "end" in out
+    for gone in ("<form", "<script", "alert(1)", "<iframe", "<object"):
+        assert gone not in out
+
+
+@pytest.mark.parametrize("body", [
+    '<img srcset="https://t.example/a 1x" src="cid:logo">',
+    '<div style="color:red;background:url(https://t.example/a)">x</div>',
+    '<div style="background:u\\72l(https://t.example/a)">x</div>',
+    '<table background="https://t.example/a"><tr><td>x</td></tr></table>',
+    '<video src="https://t.example/a" poster="https://t.example/b"></video>',
+    '<img src="//t.example/a">',
+    '<a href="https://ok.example" ping="https://t.example/a">x</a>',
+])
+def test_nothing_is_fetched_by_opening_a_message(body: str) -> None:
+    assert "t.example" not in mailhtml.render(_wrap(f"<p>hi</p>{body}")).html
+
+
+def test_styling_that_fetches_nothing_is_kept() -> None:
+    out = mailhtml.render(_wrap('<p style="color:red;background:url(https://t.example)">x</p>'))
+    assert "color:red" in out.html
+
+
+def test_images_inside_the_message_are_kept() -> None:
+    out = mailhtml.render(_wrap('<img src="data:image/png;base64,AAAA">'))
+    assert "data:image/png" in out.html and out.images_removed == 0
+
+
+def test_an_xml_declaration_does_not_cost_the_formatting() -> None:
+    out = mailhtml.render(_wrap('<?xml version="1.0" encoding="ISO-8859-1"?><html><body><b>Grüße</b></body></html>'))
+    assert out.is_html and "Gr" in out.html and "<b>" in out.html
+
+
+def test_a_message_that_is_only_a_script_does_not_raise() -> None:
+    assert "alert" not in mailhtml.render(_wrap("<script>alert(1)</script>")).html
