@@ -199,3 +199,31 @@ def test_rules_are_readable_from_toml(home) -> None:
     cfg = load_config()
     assert cfg.redaction.mode == "drop"
     assert [r.name for r in cfg.redaction.rules] == ["otp"]
+
+
+@pytest.mark.parametrize("subject", [
+    "Ihr Bestätigungscode: 482913",
+    "Ihr Anmeldecode lautet 482913",
+    "482913 ist dein Einmalcode",
+    "Passwort zurücksetzen",
+    "Ihre mTAN",
+    "Bestätigen Sie Ihre E-Mail-Adresse",
+])
+def test_login_codes_in_german_are_kept_out_too(subject: str) -> None:
+    import re
+
+    from muster.config import DEFAULT_REDACTION_RULES
+
+    assert re.search(DEFAULT_REDACTION_RULES[0].subject, subject)
+
+
+@pytest.mark.parametrize("subject", [
+    "Ihre Rechnung für November", "Dein Gutscheincode", "Bestätigung Ihrer Bestellung",
+    "Anmeldung zur Prüfung", "Standort geändert",
+])
+def test_ordinary_german_mail_is_left_alone(subject: str) -> None:
+    import re
+
+    from muster.config import DEFAULT_REDACTION_RULES
+
+    assert not re.search(DEFAULT_REDACTION_RULES[0].subject, subject)
