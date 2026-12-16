@@ -26,7 +26,11 @@ _DROP_TAGS = ("script", "style", "head", "title", "meta", "link", "noscript", "x
 
 # Office namespaces: o:, v:, w:, m:, x:. These live inside conditional comments
 # and hold layout metadata that reads as numbers when flattened.
-_OFFICE_TAG_RE = re.compile(r"^(?:[ovwmx]:|st\d)", re.IGNORECASE)
+_OFFICE_TAG_RE = re.compile(r"^[ovwmx]:", re.IGNORECASE)
+
+# The exceptions, which wrap words somebody wrote: a place Word recognised
+# (<st1:City>London</st1:City>) and Outlook's paragraph.
+_OFFICE_WORDS_RE = re.compile(r"^(?:st\d+:|o:p$)", re.IGNORECASE)
 
 _BLOCK_TAGS = frozenset(
     """
@@ -80,13 +84,20 @@ def html_to_text(source: str) -> str:
     try:
         # Comments first: conditional comments wrap the Office metadata, and
         # removing the comment removes the whole block with it.
-        etree.strip_elements(tree, etree.Comment, *_DROP_TAGS, with_tail=False)
-        for element in tree.iter():
+        etree.strip_elements(
+            tree, etree.Comment, etree.ProcessingInstruction, *_DROP_TAGS, with_tail=False
+        )
+        # A list, because removing while walking ends the walk early. And the
+        # lxml.html removals, which keep the text that follows an element;
+        # plain `remove` takes the rest of the sentence with it.
+        for element in list(tree.iter()):
             tag = element.tag
-            if isinstance(tag, str) and _OFFICE_TAG_RE.match(tag):
-                parent = element.getparent()
-                if parent is not None:
-                    parent.remove(element)
+            if element.getparent() is None or not isinstance(tag, str):
+                continue
+            if _OFFICE_WORDS_RE.match(tag):
+                element.drop_tag()
+            elif _OFFICE_TAG_RE.match(tag):
+                element.drop_tree()
     except Exception as exc:
         log.debug("HTML cleanup failed (%s); continuing with what parsed", exc)
 
@@ -100,36 +111,34 @@ def _flatten(tree) -> str:
         if parts and parts[-1] != "\n":
             parts.append("\n")
 
-    for element in tree.iter():
+    def emit(text: str | None) -> None:
+        if text and text.strip():
+            parts.append(text.strip())
+            parts.append(" ")
+
+    # Start and end, because an element's tail comes after its children. Taking
+    # it with the text put "due Friday" before the amount that was due.
+    for event, element in _lxml()[0].iterwalk(tree, events=("start", "end")):
         tag = element.tag if isinstance(element.tag, str) else ""
         tag = tag.rsplit("}", 1)[-1].lower()
 
-        if tag in _BLOCK_TAGS:
-            emit_break()
-
-        if element.text and element.text.strip():
-            parts.append(element.text.strip())
-            parts.append(" ")
+        if event == "start":
+            if tag in _BLOCK_TAGS:
+                emit_break()
+            emit(element.text)
+            if tag == "img":
+                emit(element.get("alt"))
+            continue
 
         if tag == "a":
             href = (element.get("href") or "").strip()
             # mailto: and tel: are contact details worth keeping as-is;
             # javascript: and anchors carry nothing.
-            if href and not href.lower().startswith(("javascript:", "#", "data:")):
-                parts.append(href)
-                parts.append(" ")
-        elif tag == "img":
-            alt = (element.get("alt") or "").strip()
-            if alt:
-                parts.append(alt)
-                parts.append(" ")
-
+            if not href.lower().startswith(("javascript:", "#", "data:")):
+                emit(href)
         if tag in _BLOCK_TAGS:
             emit_break()
-
-        if element.tail and element.tail.strip():
-            parts.append(element.tail.strip())
-            parts.append(" ")
+        emit(element.tail)
 
     from muster.textclean import collapse_whitespace
 
