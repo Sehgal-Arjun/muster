@@ -19,11 +19,13 @@ from __future__ import annotations
 import logging
 import os
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 from muster.connectors.files import DEFAULT_EXCLUDED_SUFFIXES
+from muster.db import transaction
 
 log = logging.getLogger(__name__)
 
@@ -35,7 +37,8 @@ DEFAULT_MAX_DEPTH = 5
 # still treated as a question about content rather than a place.
 MAX_QUERY_WORDS = 6
 
-_SPLIT = re.compile(r"[^0-9A-Za-z]+")
+# Letters in any alphabet: the old ASCII class cut "Schlüssel" in two.
+_SPLIT = re.compile(r"[\W_]+")
 # Directories named by a machine: UUIDs, content hashes, build ids. Never a place
 # a person decides to file something, and as folder *names* they are pure noise —
 # a name with no words in it matches everything equally in the meaning arm, which
@@ -56,7 +59,8 @@ def words_of(text: str) -> list[str]:
     two as typed and there is no telling which the reader will use.
     """
     out: list[str] = []
-    for piece in _SPLIT.split(text):
+    # Composed, because macOS hands back "ü" as a "u" and a separate mark.
+    for piece in _SPLIT.split(unicodedata.normalize("NFC", text)):
         if not piece:
             continue
         out.append(piece)
@@ -168,7 +172,9 @@ def scan(
 def replace_all(conn, scanned: list[Scanned]) -> int:
     """Swap in a fresh map. Directories move and vanish; a diff would not be simpler."""
     now = datetime.now(UTC).isoformat(timespec="seconds")
-    with conn:
+    # `with conn` is not a transaction on an autocommit connection: searches saw
+    # an empty map during every refresh, and a crash partway left it empty.
+    with transaction(conn):
         conn.execute("DELETE FROM folders_fts")
         conn.execute("DELETE FROM folders")
         conn.executemany(
@@ -217,7 +223,7 @@ def pending_vectors(conn, model_id: str) -> list[tuple[str, str]]:
 def store_vectors(conn, model_id: str, rows: list[tuple[str, bytes]]) -> int:
     if not rows:
         return 0
-    with conn:
+    with transaction(conn):
         conn.executemany(
             "INSERT OR REPLACE INTO folder_vectors (text_hash, model_id, embedding)"
             " VALUES (?, ?, ?)",

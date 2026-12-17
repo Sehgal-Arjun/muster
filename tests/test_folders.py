@@ -254,3 +254,22 @@ def test_the_inside_of_an_app_is_not_a_place(tmp_path) -> None:
     (tmp_path / "Zoom.app" / "Contents" / "Frameworks").mkdir(parents=True)
     (tmp_path / "Zoom notes").mkdir()
     assert [s.folder.name for s in scan((str(tmp_path),), set())] == ["Zoom notes"]
+
+
+def test_words_in_any_alphabet_stay_whole() -> None:
+    import unicodedata
+
+    from muster.folders import words_of
+
+    assert "Schlüssel" in words_of(unicodedata.normalize("NFD", "Schlüssel_2026"))
+    assert words_of("日本") == ["日本"]
+
+
+def test_a_refresh_that_fails_keeps_the_old_map(conn, course_tree) -> None:
+    from muster import folders
+
+    before = conn.execute("SELECT count(*) FROM folders").fetchone()[0]
+    assert before
+    with pytest.raises(AttributeError):
+        folders.replace_all(conn, [None])
+    assert conn.execute("SELECT count(*) FROM folders").fetchone()[0] == before
