@@ -182,3 +182,24 @@ def test_the_vector_arm_leaves_the_query_alone_by_default() -> None:
 
     assert inspect.signature(vector_search).parameters["temporal"].default is False
     assert inspect.signature(keyword_search).parameters["temporal"].default is True
+
+
+@pytest.mark.parametrize(
+    ("query", "today", "start", "end"),
+    [
+        ("this winter", (2026, 12, 19), "2026-12-01", "2027-02-28"),
+        ("this winter", (2026, 1, 10), "2025-12-01", "2026-02-28"),
+        ("last winter", (2026, 12, 19), "2025-12-01", "2026-02-28"),
+        ("last winter", (2026, 3, 10), "2025-12-01", "2026-02-28"),
+        ("last winter", (2026, 1, 10), "2024-12-01", "2025-02-28"),
+        ("last summer", (2026, 3, 10), "2025-06-01", "2025-08-31"),
+        ("this summer", (2026, 7, 1), "2026-06-01", "2026-08-31"),
+    ],
+)
+def test_a_season_is_the_one_a_person_would_mean(query, today, start, end) -> None:
+    from datetime import date
+
+    from muster.temporal import extract
+
+    _, span = extract(query, today=date(*today))
+    assert (span.since[:10], span.until[:10]) == (start, end)
