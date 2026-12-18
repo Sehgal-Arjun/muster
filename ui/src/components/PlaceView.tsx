@@ -63,17 +63,21 @@ export function PlaceView({
   // the picker is the override, so it must be able to reach anywhere.
   useEffect(() => {
     const q = filter.trim();
-    if (!q) {
-      setBrowsed([]);
-      return;
-    }
+    // Cleared at once: Enter moves a file, and the folders for the last thing
+    // typed are not an answer to this one.
+    setBrowsed([]);
+    if (!q) return;
+    let live = true;
     const timer = setTimeout(() => {
       api
         .folders(q)
-        .then((body) => setBrowsed(body.folders))
-        .catch(() => setBrowsed([]));
+        .then((body) => live && setBrowsed(body.folders))
+        .catch(() => undefined);
     }, 120);
-    return () => clearTimeout(timer);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
   }, [filter]);
 
   const options: Array<{ path: string; display: string; reasons: string[] }> =
