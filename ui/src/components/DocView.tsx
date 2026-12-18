@@ -221,7 +221,7 @@ export function DocView({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      const meta = event.metaKey || event.ctrlKey;
+      const meta = event.metaKey;
       const scroller = scrollRef.current;
 
       if (event.isComposing) return;
