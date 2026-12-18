@@ -160,7 +160,8 @@ def check_vector_dimensions(conn: sqlite3.Connection, cfg: Config, report: Repor
         report.add(
             "vector dimensions", FAIL,
             f"{len(row)} different vector sizes stored for {cfg.embed.model_id}",
-            "muster embed --rebuild   (the model changed under the stored vectors)",
+            f"sqlite3 ~/.muster/muster.db \"DELETE FROM vectors WHERE model_id ="
+            f" '{cfg.embed.model_id}'\" && muster embed",
         )
     elif row:
         report.add("vector dimensions", OK, f"{row[0][0] // 4} dimensions, consistent")
@@ -178,12 +179,17 @@ def check_fts(conn: sqlite3.Connection, report: Report) -> None:
     """
     chunks = _scalar(conn, "SELECT count(*) FROM chunks")
     try:
-        conn.execute("INSERT INTO chunks_fts (chunks_fts) VALUES ('integrity-check')")
+        # rank = 1 compares the index with the table it mirrors. Without it, FTS5
+        # checks only that the index agrees with itself, and an empty one does.
+        conn.execute(
+            "INSERT INTO chunks_fts (chunks_fts, rank) VALUES ('integrity-check', 1)"
+        )
     except sqlite3.DatabaseError as exc:
         report.add(
             "keyword index", FAIL,
             f"FTS5 reports the index is corrupt ({exc}) — keyword search is incomplete",
-            "muster reparse   (rebuilds the index from stored originals)",
+            'sqlite3 ~/.muster/muster.db "INSERT INTO chunks_fts (chunks_fts)'
+            " VALUES ('rebuild')\"",
         )
     else:
         report.add("keyword index", OK, f"{chunks:,} chunks, integrity check passed")
