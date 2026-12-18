@@ -1197,3 +1197,28 @@ def test_any_filename_can_be_served() -> None:
     value.encode("latin-1")
     assert quote(name, safe="") in value
     assert value.count('"') == 2
+
+
+def test_a_process_view_notices_what_changed_in_place(client, conn) -> None:
+    """One anchor swapped for another has the same count, and the same id."""
+    from types import SimpleNamespace
+
+    from muster.api import _view_key
+
+    conn.execute("INSERT INTO processes (id, slug, name, created_at, updated_at)"
+        " VALUES (1, 'a', 'A', 'x', 'x')")
+    process = SimpleNamespace(id=1)
+
+    def anchor(value: str) -> str:
+        conn.execute("DELETE FROM process_anchors")
+        conn.execute(
+            "INSERT INTO process_anchors (process_id, kind, value, created_at)"
+            " VALUES (1, 'domain', ?, 'x')", (value,))
+        return _view_key(conn, process)
+
+    first = anchor("a.example")
+    assert first == anchor("a.example")
+    assert first != anchor("b.example")
+    before = _view_key(conn, process)
+    conn.execute("UPDATE docs SET missing_since = 'x' WHERE id = (SELECT min(id) FROM docs)")
+    assert _view_key(conn, process) != before
