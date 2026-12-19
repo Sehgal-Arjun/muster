@@ -7,7 +7,7 @@ written per batch and anything unembedded is simply picked up next time — but
 job you cannot afford to start.
 
 A file rather than a signal, because the thing being paused is not always the
-thing in front of you: a scheduled run fifteen minutes from now has to see it
+thing in front of you: a scheduled run a few minutes from now has to see it
 too, and so does an embed already in flight.
 """
 

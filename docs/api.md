@@ -312,6 +312,14 @@ does. `?download=1` switches to `Content-Disposition: attachment`.
 
 ---
 
+## `POST /sync/sign-in`
+
+Opens Google's sign-in in the default browser, then syncs. Returns
+`{"started": true}` immediately, or `false` when one is already open. Gives up on
+its own after five minutes.
+
+---
+
 ## `POST /sync/refresh`
 
 The one endpoint that writes. Starts an incremental Gmail sync and returns
@@ -553,10 +561,15 @@ of an empty screen when nothing has been typed.
     "missing": 0,
     "last_sync": "2026-08-08T10:02:11+00:00",
     "last_result": "ok",
+    "problems": [],
     "embedding_ready": true
   }
 }
 ```
+
+`problems` lists sources that are not syncing: `{source, kind, message, since}`.
+`kind` is `auth` when only the owner can fix it (`POST /sync/sign-in` opens
+Google's sign-in) and `other` when the next run may succeed.
 
 Sorted soonest-deadline-first; a process with no deadline falls to the end.
 

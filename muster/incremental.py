@@ -1,7 +1,7 @@
 """Incremental Gmail sync.
 
 A routine sync should cost one request. Listing a mailbox to discover that
-nothing has changed is the expensive way to learn nothing, and at fifteen-minute
+nothing has changed is the expensive way to learn nothing, and at two-minute
 intervals it is most of what the scheduler would ever do.
 
 ``users.history.list`` answers "what arrived after this point" directly, and
@@ -14,7 +14,9 @@ query is not the old path — it is the fallback, and it has to stay correct.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 
 from muster import syncstate
 from muster.blobs import BlobStore
@@ -102,7 +104,10 @@ def sync(
         if not allow_fallback:
             raise
         log.info("history expired, falling back to a listing: %s", exc)
-        return _full(conn, store, cfg, connector, exclude_categories, reason="history expired")
+        return _full(
+            conn, store, cfg, connector, exclude_categories, reason="history expired",
+            query=catch_up_query(cfg.gmail.query, state.last_sync if state else None),
+        )
 
     # A message added and then deleted inside one history window is gone. The
     # deletion is the later fact, and fetching it would cost a request to store
@@ -149,22 +154,43 @@ def sync(
     return outcome
 
 
-def _full(conn, store, cfg, connector, exclude_categories, *, reason: str) -> Outcome:
+def catch_up_query(configured: str, last_sync: str | None) -> str:
+    """The configured query, reaching back to the last run that worked.
+
+    The default asks for seven days, and this path only runs when the cursor is
+    older than about seven days — so the fallback was guaranteed to leave a hole
+    exactly when it was needed. Only a relative ``newer_than:`` is replaced; a
+    query somebody wrote with fixed dates means what it says. A day of overlap
+    costs a few ids already held.
+    """
+    if not last_sync:
+        return configured
+    try:
+        since = datetime.fromisoformat(last_sync) - timedelta(days=1)
+    except ValueError:
+        return configured
+    return re.sub(r"\bnewer_than:\S+", f"after:{since:%Y/%m/%d}", configured)
+
+
+def _full(
+    conn, store, cfg, connector, exclude_categories, *, reason: str, query: str
+) -> Outcome:
     """The date-query path, used when the cursor is too old to be answered."""
+    # Read *before* the listing. A message that arrives while this runs is in
+    # neither the listing nor, with a cursor taken afterwards, the next run.
+    # Overlap costs an id lookup; a gap costs the message.
+    cursor = connector.current_history_id()
     known = {
         row[0]
         for row in conn.execute("SELECT source_uid FROM docs WHERE source = ?", (SOURCE,))
     }
     counts = ingest_stream(
         conn, store, cfg, SOURCE,
-        connector.fetch(cfg.gmail.query, skip=known.__contains__),
+        connector.fetch(query, skip=known.__contains__),
         exclude_categories=exclude_categories,
     )
-    # Read the cursor *after* the listing: anything that arrived during it is
-    # already indexed, and starting the next run before that point would only
-    # re-examine messages we hold.
     outcome = Outcome(
-        mode="fallback", counts=counts, cursor=connector.current_history_id(),
+        mode="fallback", counts=counts, cursor=cursor,
         considered=counts.seen, fallback_reason=reason,
         unfetchable=len(getattr(connector, "dropped", [])),
     )

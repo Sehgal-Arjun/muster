@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import os
 import random
 import time
 from collections.abc import Iterable, Iterator
@@ -38,62 +39,131 @@ class HistoryTooOld(RuntimeError):
 
 
 class GmailAuthError(RuntimeError):
-    pass
+    """Google will not accept the stored sign-in. Only the owner can fix it."""
 
 
-def _credentials(credentials_path: Path, token_path: Path):
+class GmailUnavailable(RuntimeError):
+    """Gmail could not be reached. Nothing is wrong that waiting will not fix."""
+
+
+SIGN_IN_HINT = "Google needs you to sign in again: run `muster sync sign-in`"
+
+# How long an interactive sign-in waits for the browser before giving up. A
+# flow nobody finishes must not be a process that never ends.
+SIGN_IN_TIMEOUT_SECONDS = 300
+
+
+def _credentials(credentials_path: Path, token_path: Path, *, interactive: bool = False):
+    """A usable credential, or an error that says what kind of problem it is.
+
+    Never opens a browser unless asked to. Every caller but one is a background
+    job, and a background job that waits for a person waits forever: one failed
+    DNS lookup was read as a dead sign-in, the flow started a local server to
+    receive a redirect nobody was going to trigger, and it sat there holding the
+    sync lock for thirty-two days.
+    """
+    from google.auth.exceptions import GoogleAuthError, TransportError
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
-    from google_auth_oauthlib.flow import InstalledAppFlow
 
     creds = None
     if token_path.exists():
         try:
             creds = Credentials.from_authorized_user_file(str(token_path), SCOPES)
         except ValueError:
-            log.warning("cached token at %s is unreadable; re-authorising", token_path)
+            log.warning("cached token at %s is unreadable", token_path)
 
     if creds and creds.valid:
         return creds
 
-    if creds and creds.expired and creds.refresh_token:
+    if creds and creds.refresh_token:
         try:
             creds.refresh(Request())
-        except Exception as exc:  # refresh_token revoked or expired
-            log.warning("token refresh failed (%s); re-authorising", exc)
-            creds = None
+        except TransportError as exc:
+            # The network, not the sign-in. The token is still good.
+            raise GmailUnavailable(f"could not reach Google: {exc}") from exc
+        except GoogleAuthError as exc:
+            if exc.retryable:
+                raise GmailUnavailable(f"Google is not answering: {exc}") from exc
+            log.warning("Google refused the stored sign-in: %s", exc)
+        else:
+            _save_token(creds, token_path)
+            return creds
 
-    if not creds or not creds.valid:
-        if not credentials_path.exists():
-            raise GmailAuthError(
-                f"no OAuth client secret at {credentials_path}.\n"
-                "Create a Desktop app OAuth client in Google Cloud Console with the\n"
-                "Gmail API enabled, download the JSON, and save it there."
-            )
-        flow = InstalledAppFlow.from_client_secrets_file(str(credentials_path), SCOPES)
-        creds = flow.run_local_server(port=0)
+    if not credentials_path.exists():
+        raise GmailAuthError(
+            f"no OAuth client secret at {credentials_path}.\n"
+            "Create a Desktop app OAuth client in Google Cloud Console with the\n"
+            "Gmail API enabled, download the JSON, and save it there."
+        )
+    if not interactive:
+        raise GmailAuthError(SIGN_IN_HINT)
 
-    token_path.parent.mkdir(parents=True, exist_ok=True)
-    token_path.write_text(creds.to_json(), encoding="utf-8")
-    token_path.chmod(0o600)
+    from google_auth_oauthlib.flow import InstalledAppFlow
+
+    flow = InstalledAppFlow.from_client_secrets_file(str(credentials_path), SCOPES)
+    try:
+        creds = flow.run_local_server(port=0, timeout_seconds=SIGN_IN_TIMEOUT_SECONDS)
+    except Exception as exc:
+        raise GmailAuthError(f"sign-in was not completed: {exc}") from exc
+    _save_token(creds, token_path)
     return creds
 
 
+def _save_token(creds, token_path: Path) -> None:
+    """Atomically, and never readable by anyone else, not even briefly."""
+    token_path.parent.mkdir(parents=True, exist_ok=True)
+    scratch = token_path.with_name(f"{token_path.name}.{os.getpid()}.tmp")
+    handle = os.open(scratch, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(handle, "w", encoding="utf-8") as out:
+        out.write(creds.to_json())
+    os.replace(scratch, token_path)
+
+
+def sign_in(credentials_path: Path, token_path: Path) -> None:
+    """Ask the owner to sign in, in their browser. The one interactive path."""
+    _credentials(Path(credentials_path), Path(token_path), interactive=True)
+
+
+def _is_rate_limit(exc) -> bool:
+    """A 403 is usually "slow down", and occasionally "you may not"."""
+    body = getattr(exc, "content", b"") or b""
+    text = (body.decode("utf-8", "replace") if isinstance(body, bytes) else str(body)) + str(exc)
+    return any(word in text for word in ("rateLimit", "RateLimit", "quota", "Quota"))
+
+
 def _retrying(call, *, what: str):
-    """Gmail rate-limits aggressively; back off rather than losing a run."""
+    """Gmail rate-limits aggressively; back off rather than losing a run.
+
+    The network gets the same patience, and then a name of its own, so a caller
+    can tell "try later" from "this message is broken".
+    """
+    from google.auth.exceptions import GoogleAuthError, TransportError
     from googleapiclient.errors import HttpError
+    from httplib2 import HttpLib2Error
 
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
             return call()
         except HttpError as exc:
             status = getattr(exc.resp, "status", None)
-            retryable = status in (403, 429, 500, 502, 503, 504)
-            if not retryable or attempt == MAX_ATTEMPTS:
+            retryable = status in (429, 500, 502, 503, 504) or (
+                status == 403 and _is_rate_limit(exc)
+            )
+            if not retryable:
                 raise
-            delay = min(2**attempt, 32) + random.random()
-            log.warning("%s: HTTP %s, retrying in %.1fs", what, status, delay)
-            time.sleep(delay)
+            if attempt == MAX_ATTEMPTS:
+                raise GmailUnavailable(f"{what}: HTTP {status}") from exc
+            why = f"HTTP {status}"
+        except (TransportError, HttpLib2Error, OSError) as exc:
+            if attempt == MAX_ATTEMPTS:
+                raise GmailUnavailable(f"{what}: {exc}") from exc
+            why = type(exc).__name__
+        except GoogleAuthError as exc:
+            raise GmailAuthError(SIGN_IN_HINT) from exc
+        delay = min(2**attempt, 32) + random.random()
+        log.warning("%s: %s, retrying in %.1fs", what, why, delay)
+        time.sleep(delay)
     raise AssertionError("unreachable")
 
 
@@ -150,8 +220,6 @@ class GmailConnector:
         Raises :class:`HistoryTooOld` when Gmail has expired the cursor, which
         is a routine event after about a week and not a failure.
         """
-        from googleapiclient.errors import HttpError
-
         added, removed, newest = self.changes_since(start_history_id)
         return added, newest
 
@@ -237,6 +305,11 @@ class GmailConnector:
                 lambda: messages.get(userId="me", id=message_id, format="raw").execute(),
                 what=f"messages.get {message_id}",
             )
+        except (GmailUnavailable, GmailAuthError):
+            # Not this message's fault. Skipping it would lose it: the cursor
+            # moves past and nothing ever asks for it again. Ending the run
+            # keeps what is already indexed and leaves the rest for the next.
+            raise
         except Exception as exc:
             log.error("skipping %s: %s", message_id, exc)
             self.dropped.append((message_id, str(exc)))
@@ -255,6 +328,8 @@ class GmailConnector:
                 "thread_uid": payload.get("threadId"),
                 "labels": payload.get("labelIds", []),
                 "internal_date": payload.get("internalDate"),
+                # Kept per message so an index that predates the stored cursor
+                # can resume from the highest one seen, instead of listing.
                 "history_id": payload.get("historyId"),
                 "size_estimate": payload.get("sizeEstimate"),
             },
@@ -307,7 +382,6 @@ class GmailConnector:
         self.listed = 0
         self.dropped = []
         self.skipped_known = 0
-        messages = self.service.users().messages()
 
         # The limit counts messages actually yielded, not ids listed. Listing
         # is one request per 500 ids; fetching is one per message. Capping the
@@ -317,38 +391,10 @@ class GmailConnector:
             if skip is not None and skip(message_id):
                 self.skipped_known += 1
                 continue
-            try:
-                payload = _retrying(
-                    lambda mid=message_id: messages.get(
-                        userId="me", id=mid, format="raw"
-                    ).execute(),
-                    what=f"messages.get {message_id}",
-                )
-            except Exception as exc:
-                # One unfetchable message must not end the run.
-                log.error("skipping %s: %s", message_id, exc)
-                self.dropped.append((message_id, str(exc)))
+            message = self._get_one(message_id)
+            if message is None:
                 continue
-
-            raw = payload.get("raw")
-            if not raw:
-                log.error("skipping %s: no raw payload", message_id)
-                self.dropped.append((message_id, "no raw payload"))
-                continue
-
-            yield RawMessage(
-                source_uid=message_id,
-                raw=base64.urlsafe_b64decode(raw),
-                meta={
-                    "thread_uid": payload.get("threadId"),
-                    "labels": payload.get("labelIds", []),
-                    "internal_date": payload.get("internalDate"),
-                    # Kept per message so a future incremental sync can resume
-                    # from the highest one seen, instead of listing at all.
-                    "history_id": payload.get("historyId"),
-                    "size_estimate": payload.get("sizeEstimate"),
-                },
-            )
+            yield message
             yielded += 1
             if limit is not None and yielded >= limit:
                 return
