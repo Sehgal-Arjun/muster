@@ -339,6 +339,8 @@ def satisfies(
     if cached_only:
         raise _Uncached()
 
+    from muster.extraction import ModelUnavailable  # noqa: PLC0415
+
     if ask is None:
         from muster.extraction import _ask_model as ask  # noqa: PLC0415
 
@@ -349,6 +351,10 @@ def satisfies(
         verdict = bool(parsed.get("satisfied"))
         got = parsed.get("reason")
         reason = got.strip()[:120] if isinstance(got, str) else None
+    except ModelUnavailable as exc:
+        # Not an answer. Read as one, it was kept as one, and the count stayed
+        # wrong after the model came back.
+        raise _Uncached() from exc
     except Exception as exc:  # noqa: BLE001 — an unanswerable pair is unsatisfied
         log.debug("satisfaction check failed: %s", exc)
         return False, None

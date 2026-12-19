@@ -153,3 +153,35 @@ def test_extraction_stops_when_asked(conn) -> None:
         conn, docs, ask=lambda _p, _m: GOOD, should_stop=lambda: True
     )
     assert extracted == 0
+
+
+def test_a_model_that_is_not_running_is_not_the_documents_fault(conn, monkeypatch) -> None:
+    """Every document was marked unreadable, and never asked about again."""
+    import urllib.error
+
+    from muster import extraction
+
+    conn.execute(
+        "INSERT INTO docs (id, source, source_uid, origin, content_hash, doc_date,"
+        " date_source, ingested_at) VALUES (77, 'file', '/a', 'captured', 'h', 'x', 'mtime', 'x')")
+
+    def refused(*args, **kwargs):
+        raise urllib.error.URLError(ConnectionRefusedError(61, "refused"))
+
+    monkeypatch.setattr("urllib.request.urlopen", refused)
+    with pytest.raises(extraction.ModelUnavailable):
+        extraction.extract_set(conn, [77])
+    assert extraction.pending(conn, [77]) == [77]
+
+
+def test_an_unasked_judgement_is_missing_rather_than_no(conn) -> None:
+    from muster import obligations, openitems
+    from muster.extraction import ModelUnavailable
+
+    def down(*args):
+        raise ModelUnavailable("down")
+
+    with pytest.raises(openitems._Uncached):
+        openitems.satisfies(conn, "a passport", "a scan", model="m", ask=down)
+    with pytest.raises(obligations.Uncached):
+        obligations.is_obligation(conn, "send a passport", model="m", ask=down)
