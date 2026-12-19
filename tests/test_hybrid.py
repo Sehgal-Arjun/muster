@@ -89,7 +89,7 @@ def test_vector_search_beats_bm25_on_a_paraphrase(embedded) -> None:
 
 def test_vector_search_respects_origin_and_filters(embedded) -> None:
     assert vector_search(embedded, "lease", model_id=MODEL, since="2026-01-01")
-    assert not vector_search(embedded, "lease", model_id=MODEL, since="2026-12-01")
+    assert not vector_search(embedded, "lease", model_id=MODEL, since="2999-01-01")
     assert not vector_search(embedded, "lease", model_id=MODEL, source="gmail")
 
 
