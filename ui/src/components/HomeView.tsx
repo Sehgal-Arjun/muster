@@ -17,8 +17,11 @@ import { isPast, shortDate } from "../dates";
 
 export function HomeView({
   active,
+  summons,
   onOpenProcess,
 }: {
+  /** Changes each time the panel is summoned and the server answers. */
+  summons: number;
   /** False while something else on screen owns the arrows and Enter. */
   active: boolean;
   onOpenProcess: (slug: string) => void;
@@ -58,6 +61,8 @@ export function HomeView({
       } catch (cause) {
         if (!live) return;
         setError(cause instanceof ApiError ? cause.message : String(cause));
+        // It may only be starting.
+        timer = window.setTimeout(ask, 3000);
       }
     };
 
@@ -68,7 +73,7 @@ export function HomeView({
       clearTimeout(beat);
       if (timer) clearTimeout(timer);
     };
-  }, []);
+  }, [summons]);
 
   useEffect(() => {
     if (!active) return;

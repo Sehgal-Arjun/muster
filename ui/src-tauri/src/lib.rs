@@ -188,8 +188,12 @@ tauri_panel! {
 /// separate thing that the panel merely talks to rather than something bundled
 /// inside the app.
 #[cfg(target_os = "macos")]
-#[tauri::command]
+#[tauri::command(async)]
 fn start_server() -> Result<String, String> {
+    // Not -k, which kills a server that is already running: a search that failed
+    // for its own reasons cost whatever sync was in progress, and ten seconds of
+    // loading the model again.
+    //
     // The uid from the home directory's owner, rather than a dependency for one
     // number: launchd domains are per user and this is the user's own home.
     use std::os::unix::fs::MetadataExt;
@@ -200,7 +204,7 @@ fn start_server() -> Result<String, String> {
         .uid();
     let domain = format!("gui/{uid}/{SERVE_LABEL}");
     let output = std::process::Command::new("launchctl")
-        .args(["kickstart", "-k", &domain])
+        .args(["kickstart", &domain])
         .output()
         .map_err(|e| format!("could not run launchctl: {e}"))?;
 
