@@ -55,6 +55,8 @@ export const mockSearch: SearchResponse = {
       rank: 2,
       doc_id: 102,
       title: "Offer Letter - Application.pdf",
+      source: "file",
+      path: "/Users/you/Documents/Common Files/Offer Letter - Application.pdf",
       kind: "attachment",
       mime: "application/pdf",
       snippet: "On behalf of [Northwind], Inc. I am pleased to [offer] you the position of Fullstack Developer.",
