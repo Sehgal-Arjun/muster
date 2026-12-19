@@ -17,6 +17,15 @@ from muster import scheduling
 from muster.locking import LockHeld, sync_lock
 
 
+@pytest.fixture(autouse=True)
+def _no_alarm_left_behind():
+    """`schedule_run` arms a watchdog; the test process must outlive it."""
+    import signal
+
+    yield
+    signal.alarm(0)
+
+
 def test_a_second_holder_is_refused_immediately(tmp_path) -> None:
     lock = tmp_path / "sync.lock"
     with sync_lock(lock):
@@ -81,7 +90,7 @@ def test_the_agent_never_asks_to_wake_the_machine() -> None:
     spec = scheduling.plist(__import__("pathlib").Path("/usr/local/bin/muster"))
     assert "StartCalendarInterval" not in spec
     assert "WakeSystem" not in spec
-    assert spec["StartInterval"] == 900
+    assert spec["StartInterval"] == scheduling.INTERVAL_SECONDS
 
 
 def test_the_agent_runs_at_background_priority() -> None:
@@ -277,3 +286,54 @@ def test_the_agent_watches_the_file_roots(tmp_path) -> None:
 def test_no_watch_paths_when_there_are_no_roots() -> None:
     spec = scheduling.plist(__import__("pathlib").Path("/usr/local/bin/muster"))
     assert "WatchPaths" not in spec
+
+
+def test_a_mail_failure_does_not_stop_files(monkeypatch) -> None:
+    """Mail goes first, so for a month a mail problem was a files problem too."""
+    from muster import cli
+    import muster.scheduling as sched
+
+    monkeypatch.setattr(sched, "power", lambda: sched.Power(on_battery=False, percent=100))
+    monkeypatch.setattr(sched, "end_if_stuck", lambda *a: None)
+    monkeypatch.setattr("muster.embed.count_pending", lambda *a, **k: 0)
+
+    for failure in (cli.typer.Exit(1), RuntimeError("boom")):
+        ran = []
+
+        def broken(**_kw):
+            raise failure
+
+        monkeypatch.setattr(cli, "_run_incremental", broken)
+        monkeypatch.setattr(cli, "_run_file_pass", lambda: ran.append("files") or 0)
+        cli.schedule_run()
+        assert ran == ["files"]
+
+
+def test_the_scheduled_file_pass_notices_a_deleted_file(conn, cfg, tmp_path) -> None:
+    from muster import cli, syncstate
+
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    note = docs / "note.txt"
+    note.write_text("the quick brown fox")
+    cfg.home.joinpath("config.toml").write_text(
+        f'[files]\nroots = ["{docs}"]\nfolder_roots = ["{docs}"]\n'
+    )
+
+    assert cli._run_file_pass() == 1
+    note.unlink()
+    cli._run_file_pass()
+
+    assert conn.execute("SELECT missing_since FROM docs").fetchone()[0]
+    assert "1 gone" in syncstate.get(conn, "file").last_result
+
+
+def test_a_stuck_run_is_ended_by_the_kernel() -> None:
+    """Even inside a call that never returns to Python."""
+    import signal
+    import subprocess
+    import sys
+
+    code = "from muster.scheduling import end_if_stuck; import time; end_if_stuck(1); time.sleep(30)"
+    done = subprocess.run([sys.executable, "-c", code], timeout=20)
+    assert done.returncode == -signal.SIGALRM

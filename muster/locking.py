@@ -1,8 +1,8 @@
 """A single-holder lock, so two syncs cannot run at once.
 
-The scheduled job fires every fifteen minutes whether or not anything else is
+The scheduled job fires every couple of minutes whether or not anything else is
 running, and the panel asks for a refresh whenever it opens. Both write to the
-same database, and a backfill can run for hours. Without this the fifteen-minute
+same database, and a backfill can run for hours. Without this the
 timer would stack runs on top of each other until the machine gave up.
 
 ``flock`` rather than a pid file: the kernel releases it when the process dies,

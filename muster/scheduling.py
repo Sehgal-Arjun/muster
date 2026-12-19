@@ -1,10 +1,10 @@
-"""The scheduled sync: a launchd agent that runs every fifteen minutes.
+"""The scheduled sync: a launchd agent that runs every couple of minutes.
 
 Three things keep it from being a nuisance. It never wakes the machine —
 ``StartInterval`` fires on the next wake rather than scheduling one, and nothing
 here sets ``WakeSystem``. It runs at background priority, so it competes with
 nothing the user is doing. And it declines to run at all when the battery is low
-or another sync is already going, because a search index that is fifteen minutes
+or another sync is already going, because a search index that is a little
 stale costs nothing and a laptop that will not last the afternoon costs a lot.
 """
 
@@ -12,13 +12,20 @@ from __future__ import annotations
 
 import os
 import plistlib
+import signal
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 LABEL = "dev.muster.desktop.sync"
-INTERVAL_SECONDS = 900
+# A pass with nothing to do is one request and one stat per file, so this can be
+# short enough that new mail is there by the time you go looking for it.
+INTERVAL_SECONDS = 120
+# No run may outlive this. Every known way to hang has been fixed; this is for
+# the unknown ones. The kernel ends the process, which also frees the lock, and
+# everything a run does is resumable.
+MAX_RUN_SECONDS = 2 * 60 * 60
 # Below this, on battery, the sync waits for mains. Chosen to sit above the
 # level where macOS starts throttling and warning, not tuned.
 BATTERY_FLOOR_PERCENT = 20
@@ -59,11 +66,11 @@ def plist(binary: Path, roots: tuple[str, ...] = ()) -> dict:
         "StandardOutPath": str(logs / "sync.log"),
         "StandardErrorPath": str(logs / "sync.log"),
         # Long enough that a slow network does not produce a crash-loop.
-        "ThrottleInterval": 60,
+        "ThrottleInterval": 30,
     }
 
-    # Deleting a file should be noticed when it happens, not up to fifteen
-    # minutes later. launchd watches the directories itself, so this costs
+    # Deleting a file should be noticed when it happens, not at the next
+    # tick of the timer. launchd watches the directories itself, so this costs
     # nothing while nothing changes and needs no watcher process of our own.
     #
     # Not recursive — launchd watches the named directories only — so a change
@@ -111,6 +118,27 @@ def uninstall() -> bool:
 
 def installed() -> bool:
     return agent_path().exists()
+
+
+def end_if_stuck(seconds: int = MAX_RUN_SECONDS) -> None:
+    """Have the kernel end this process if it is still going after ``seconds``.
+
+    SIGALRM's default action, not a Python handler: a handler only runs between
+    bytecodes, and a process stuck inside a C call never gets back to one.
+    """
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.alarm(seconds)
+
+
+def notify(title: str, message: str) -> None:
+    """A macOS notification. Best effort: failing to say so must not fail a run."""
+    script = "on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run"
+    try:
+        subprocess.run(
+            ["osascript", "-e", script, title, message], capture_output=True, timeout=10
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 @dataclass(frozen=True)

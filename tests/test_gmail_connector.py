@@ -198,3 +198,77 @@ def test_counters_reset_between_runs(connector_factory) -> None:
     assert connector.skipped_known == 4
     list(connector.fetch("q"))
     assert connector.skipped_known == 0
+
+
+# --- signing in ------------------------------------------------------------
+
+
+class _Stored:
+    """A cached credential whose refresh fails the way it is told to."""
+
+    valid, expired, refresh_token = False, True, "r"
+
+    def __init__(self, error):
+        self.error = error
+
+    def refresh(self, _request):
+        raise self.error
+
+
+def _with_stored(monkeypatch, tmp_path, error):
+    from google.oauth2.credentials import Credentials
+    from google_auth_oauthlib.flow import InstalledAppFlow
+
+    (tmp_path / "token.json").write_text("{}")
+    (tmp_path / "secret.json").write_text("{}")
+    monkeypatch.setattr(
+        Credentials, "from_authorized_user_file", classmethod(lambda *a, **k: _Stored(error))
+    )
+
+    def browser(*_a, **_k):
+        raise AssertionError("a background job opened a browser")
+
+    monkeypatch.setattr(InstalledAppFlow, "from_client_secrets_file", browser)
+    return GmailConnector(tmp_path / "secret.json", tmp_path / "token.json")
+
+
+def test_a_network_failure_is_not_read_as_an_expired_sign_in(monkeypatch, tmp_path) -> None:
+    """One failed DNS lookup once stopped every sync for thirty-two days."""
+    from google.auth.exceptions import TransportError
+
+    from muster.connectors.gmail import GmailUnavailable
+
+    connector = _with_stored(monkeypatch, tmp_path, TransportError("no DNS"))
+    with pytest.raises(GmailUnavailable):
+        _ = connector.service
+
+
+def test_a_revoked_sign_in_asks_instead_of_waiting(monkeypatch, tmp_path) -> None:
+    from google.auth.exceptions import RefreshError
+
+    from muster.connectors.gmail import GmailAuthError
+
+    connector = _with_stored(monkeypatch, tmp_path, RefreshError("invalid_grant"))
+    with pytest.raises(GmailAuthError, match="sign in"):
+        _ = connector.service
+
+
+def test_network_errors_are_retried_then_named(monkeypatch) -> None:
+    from muster.connectors import gmail
+
+    monkeypatch.setattr(gmail.time, "sleep", lambda _s: None)
+    tries = []
+
+    def flaky():
+        tries.append(1)
+        if len(tries) < 3:
+            raise ConnectionResetError("again")
+        return "ok"
+
+    assert gmail._retrying(flaky, what="x") == "ok"
+
+    def dead():
+        raise ConnectionResetError("gone")
+
+    with pytest.raises(gmail.GmailUnavailable):
+        gmail._retrying(dead, what="x")

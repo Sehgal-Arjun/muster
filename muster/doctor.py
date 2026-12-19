@@ -238,6 +238,13 @@ def check_sync_freshness(conn: sqlite3.Connection, report: Report) -> None:
     from muster import syncstate
 
     state = syncstate.get(conn, "gmail")
+    if state is not None and state.error:
+        report.add(
+            "mail sync", FAIL if state.error_kind == "auth" else WARN,
+            f"failing since {state.error_at}: {state.error}",
+            "muster sync sign-in" if state.error_kind == "auth" else "",
+        )
+        return
     if state is None or not state.last_sync:
         report.add("mail sync", WARN, "has never run", "muster sync --incremental")
         return

@@ -44,6 +44,10 @@ sed -e "s|__MUSTER_BIN__|$MUSTER_BIN|g" \
     -e "s|__REPO__|$REPO|g" \
     "$REPO/packaging/muster.serve.plist" > "$AGENT"
 
+# The new code may expect a newer schema, so bring the database up to it first.
+"$MUSTER_BIN" init >/dev/null
+say "database   up to date"
+
 # bootout before bootstrap: launchctl refuses to load a label already present,
 # and this script has to be safe to re-run after every rebuild.
 #
@@ -65,6 +69,12 @@ for attempt in 1 2 3; do
     sleep 2
 done
 say "server     launchd $LABEL (log: ~/.muster/serve.log)"
+
+# --- the background sync ---------------------------------------------------
+# Rewritten every time, so a change to its interval or its arguments actually
+# reaches launchd. This also ends a run that is stuck.
+"$MUSTER_BIN" schedule install >/dev/null
+say "sync       launchd dev.muster.desktop.sync (log: ~/.muster/logs/sync.log)"
 
 # --- 3. launch at login ----------------------------------------------------
 osascript -e 'tell application "System Events" to delete every login item whose name is "Muster"' >/dev/null 2>&1 || true
