@@ -309,9 +309,16 @@ A macOS panel on ⌘⇧Space — floats over fullscreen apps, does not steal foc
 hides on blur, no Dock icon. Tauri v2 with React; the Rust shell knows nothing
 about retrieval and talks to `muster serve` over loopback.
 
+To install it, or to update after a change, double-click
+`packaging/rebuild.command`. It builds the app, puts it in /Applications,
+starts the server and the sync at login, and brings the database up to date.
+`packaging/uninstall.sh` takes all of that away and leaves the index.
+
+To work on it, quit the installed Muster first; only one can run at a time.
+
 ```sh
-muster serve                       # the index, read-only, on 127.0.0.1:8765
 cd ui && npm install && npm run tauri dev
+muster serve                       # only if the installed server is not running
 ```
 
 `VITE_USE_MOCK=1` runs the whole screen against `ui/src/mock.ts` with no
@@ -334,15 +341,15 @@ token_path = "gmail_token.json"
 query = "newer_than:7d"
 
 [embed]
-model_id = "BAAI/bge-small-en-v1.5"
+model_id = "BAAI/bge-m3"     # changing it means `muster embed` for everything again
 batch_size = 64
 # device = "mps"           # default: autodetect
 
 [search]
-title_weight = 3.0            # subject column in bm25(chunks_fts, text, title)
+title_weight = 1.0            # subject column in bm25(chunks_fts, text, title)
 text_weight = 1.0
 min_score_keyword = 4.0       # per discriminating clause at 1000 chunks
-min_score_vector = 0.60       # cosine similarity
+min_score_vector = 0.55       # cosine similarity
 min_score_ratio = 0.25        # drop results below this fraction of the best hit
 
 [identity]
