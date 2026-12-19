@@ -128,10 +128,24 @@ def collapse_whitespace(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
+def valid_unicode(text: str) -> str:
+    """Join surrogate pairs and replace strays, which cannot be stored at all.
+
+    RTF writes an emoji as two halves, and some PDFs hold one half on its own.
+    Either made the text unencodable, and cost the whole message it came with.
+    """
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    return text
+
+
 def clean_text(text: str) -> str:
     """Full normalisation, in the order the transformations depend on."""
     if not text:
         return ""
+    text = valid_unicode(text)
     text = strip_invisibles(text)
     text = collapse_urls(text)
     return collapse_whitespace(text)

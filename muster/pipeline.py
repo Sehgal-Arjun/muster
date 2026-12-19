@@ -10,6 +10,7 @@ quietly index different things.
 from __future__ import annotations
 
 import logging
+import sqlite3
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
@@ -87,6 +88,11 @@ def ingest_stream(
                 redactor=redactor,
                 sender_filter=sender_filter,
             )
+        except (sqlite3.OperationalError, OSError):
+            # A locked database or a full disk is not this message's fault, and
+            # it will be the next one's too. Stepping over it would lose mail:
+            # the cursor moves past and nothing asks for it again.
+            raise
         except Exception as exc:  # noqa: BLE001 — one bad message, not the run
             counts.failed += 1
             counts.failures.append((message.source_uid, str(exc)))

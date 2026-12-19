@@ -93,6 +93,26 @@ def _run_incremental(*, quiet: bool, hold_lock: bool = True) -> int:
     return outcome.counts.created
 
 
+@contextlib.contextmanager
+def _writing(cfg):
+    """Hold the sync lock for a command somebody is waiting on.
+
+    Waits, unlike the scheduled run: "try again in a minute" is a worse answer
+    than taking the minute. Anything that deletes or rebuilds chunks needs this,
+    because embedding holds chunk ids in memory and a freed id gets reused.
+    """
+    from muster.locking import LockHeld, sync_lock
+
+    try:
+        with sync_lock(cfg.lock_path):
+            yield
+            return
+    except LockHeld:
+        typer.echo("waiting for the running sync to finish…")
+    with sync_lock(cfg.lock_path, wait=True):
+        yield
+
+
 def record_mail_failure(conn, exc: Exception) -> None:
     """Write down why mail is not syncing, and say so once if only you can fix it."""
     from muster import scheduling, syncstate
@@ -892,10 +912,11 @@ def sync_gmail(
 
     connector = GmailConnector(cfg.gmail.credentials_path, cfg.gmail.token_path)
     try:
-        _drain(
-            connector, cfg, query=query or cfg.gmail.query, limit=limit, quiet=quiet,
-            exclude_categories=excluded,
-        )
+        with _writing(cfg):
+            _drain(
+                connector, cfg, query=query or cfg.gmail.query, limit=limit, quiet=quiet,
+                exclude_categories=excluded,
+            )
     except (GmailAuthError, GmailUnavailable) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
@@ -1062,7 +1083,8 @@ def sync_mbox(
         typer.echo(f"no such mailbox: {path}", err=True)
         raise typer.Exit(1)
 
-    _drain(MboxConnector(path), cfg, query=None, limit=limit, quiet=quiet)
+    with _writing(cfg):
+        _drain(MboxConnector(path), cfg, query=None, limit=limit, quiet=quiet)
 
 
 @app.command()
@@ -1465,11 +1487,12 @@ def purge(
             typer.echo("cancelled")
             return
 
-        done = run_purge(
-            conn, source=source, uid_prefix=uid_prefix, category=category,
-            sender_filter=sender_filter,
-            missing=missing,
-        )
+        with _writing(cfg):
+            done = run_purge(
+                conn, source=source, uid_prefix=uid_prefix, category=category,
+                sender_filter=sender_filter,
+                missing=missing,
+            )
     finally:
         conn.close()
 
@@ -1511,17 +1534,18 @@ def reparse(
                 f"\r  {report.scanned} scanned, {report.changed} changed", nl=False
             )
 
-        report = run_reparse(
-            conn,
-            store,
-            source=source,
-            limit=limit,
-            own_addresses=set(cfg.own_addresses),
-            force=force,
-            redactor=Redactor(cfg.redaction),
-            sender_filter=SenderFilter(cfg.excluded_senders),
-            progress=show,
-        )
+        with _writing(cfg):
+            report = run_reparse(
+                conn,
+                store,
+                source=source,
+                limit=limit,
+                own_addresses=set(cfg.own_addresses),
+                force=force,
+                redactor=Redactor(cfg.redaction),
+                sender_filter=SenderFilter(cfg.excluded_senders),
+                progress=show,
+            )
     finally:
         conn.close()
 

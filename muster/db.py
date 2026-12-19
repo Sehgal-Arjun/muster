@@ -42,8 +42,13 @@ def load_sqlite_vec(conn: sqlite3.Connection) -> None:
 
 @contextmanager
 def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
-    """Explicit transaction. Connections run in autocommit, so this is opt-in."""
-    conn.execute("BEGIN")
+    """Explicit transaction. Connections run in autocommit, so this is opt-in.
+
+    IMMEDIATE takes the write lock up front and waits its turn for it. A plain
+    BEGIN takes it at the first write, and if anybody committed since the first
+    read that fails at once with "database is locked", busy timeout or not.
+    """
+    conn.execute("BEGIN IMMEDIATE")
     try:
         yield conn
     except BaseException:
