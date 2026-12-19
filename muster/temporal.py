@@ -115,6 +115,20 @@ def _season_span(season: str, year: int, matched: str, kind: str) -> TemporalRan
     return _span(start, end, matched, kind)
 
 
+def _season_year(season: str, name: str, today: date) -> int:
+    """Which one is meant. A winter is named for the year it ends in.
+
+    By the calendar year alone, "this winter" asked in December was the one that
+    ended in February, and left out everything current.
+    """
+    first, last = SEASONS[season]
+    if first <= last:
+        return today.year - (name == "last_season")
+    winter = today.year + (today.month >= first)
+    over = last < today.month < first
+    return winter - (name == "last_season" and not over)
+
+
 def _build(name: str, match: re.Match[str], today: date) -> TemporalRange | None:
     groups = match.groupdict()
     text = match.group(0)
@@ -136,10 +150,8 @@ def _build(name: str, match: re.Match[str], today: date) -> TemporalRange | None
         season = groups["season"].lower()
         if groups.get("year"):
             year = int(groups["year"])
-        elif name == "last_season":
-            year = today.year - 1
         else:
-            year = today.year
+            year = _season_year(season, name, today)
         return _season_span(season, year, text, name)
 
     if name == "last_month":
