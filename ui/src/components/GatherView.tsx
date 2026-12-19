@@ -146,7 +146,8 @@ export function GatherView({
           );
         }
       } catch {
-        clearInterval(timer);  // server gone; the flash on the next action says so
+        // One missed answer is not the end of the job. Giving up here left
+        // "Examining…" on screen for good, and ⌘E refused.
       }
     }, 2000);
     return () => {

@@ -169,6 +169,8 @@ export default function App() {
    * empty list — which reads as "nothing found" rather than "not ready yet".
    */
   const [modelReady, setModelReady] = useState(true);
+  // Counts successful arrivals, so the home screen knows to look again.
+  const [summons, setSummons] = useState(0);
   // Guards against asking launchd to start the server on every keystroke while
   // it is already starting.
   const startingServer = useRef(false);
@@ -389,6 +391,16 @@ export default function App() {
    * A window `focus` listener is the belt to the event's braces: it also covers
    * focus arriving without a summon, such as clicking the panel back to front.
    */
+  const refreshProcesses = useCallback(async () => {
+    if (USE_MOCK) return;
+    try {
+      setProcesses((await api.processes()).processes);
+    } catch {
+      // The list is a convenience for matching Tab; failing to load it should
+      // not break searching.
+    }
+  }, []);
+
   /**
    * On the way in: have the server read itself back into memory, learn what is
    * not syncing, and find out now rather than at the first keystroke if there is
@@ -396,11 +408,23 @@ export default function App() {
    */
   const wake = useCallback(() => {
     if (USE_MOCK) return;
-    api
-      .wake()
-      .then((body) => setProblem(body.problems[0] ?? null))
-      .catch(() => reviveServer());
-  }, [reviveServer]);
+    const arrived = async () => {
+      const body = await api.wake();
+      setProblem(body.problems[0] ?? null);
+      // Asked again on every summon. Asked once, at login, they were asked of a
+      // server that had not started yet, and stayed unanswered until a restart.
+      setSummons((n) => n + 1);
+      void refreshProcesses();
+      const now = await api.status();
+      setBlobDir(now.blob_dir);
+      setModelReady(now.embedding.ready !== false);
+    };
+    void arrived().catch(async (cause) => {
+      // A server that answers with an error is running. Only silence means start.
+      if (!(cause instanceof ApiError && cause.code === "unreachable")) return;
+      if (await reviveServer()) await arrived().catch(() => undefined);
+    });
+  }, [reviveServer, refreshProcesses]);
 
   useEffect(() => {
     if (USE_MOCK) return;
@@ -471,20 +495,6 @@ export default function App() {
     }
   };
 
-  const refreshProcesses = useCallback(async () => {
-    if (USE_MOCK) return;
-    try {
-      setProcesses((await api.processes()).processes);
-    } catch {
-      // The list is a convenience for matching Tab; failing to load it should
-      // not break searching.
-    }
-  }, []);
-
-  useEffect(() => {
-    void refreshProcesses();
-  }, [refreshProcesses]);
-
   /**
    * The process a query is asking about, if any.
    *
@@ -507,17 +517,7 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (USE_MOCK) {
-      setBlobDir(mockStatus.blob_dir);
-      return;
-    }
-    api
-      .status()
-      .then((s) => {
-        setBlobDir(s.blob_dir);
-        setModelReady(s.embedding.ready !== false);
-      })
-      .catch(() => {});
+    if (USE_MOCK) setBlobDir(mockStatus.blob_dir);
   }, []);
 
   useEffect(() => {
@@ -1159,6 +1159,7 @@ export default function App() {
       {hits.length === 0 && !query.trim() && (
         <HomeView
           active={dropped.length === 0 && !showKeys}
+          summons={summons}
           onOpenProcess={(slug) => setGatherSlug(slug)}
         />
       )}
