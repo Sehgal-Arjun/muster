@@ -37,6 +37,10 @@ static DEFERRED: AtomicBool = AtomicBool::new(false);
 /// Set when files land on the panel, and read once by the waiting hide.
 static DROPPED_RECENTLY: AtomicBool = AtomicBool::new(false);
 
+/// The window in one column, as tauri.conf.json creates it, and in two.
+const NARROW: (f64, f64) = (720.0, 460.0);
+const WIDE: (f64, f64) = (1180.0, 700.0);
+
 /// Where the panel was left, across launches.
 ///
 /// A window you positioned and then found back in the middle of the screen after
@@ -76,6 +80,10 @@ fn remember_placement(app: &tauri::AppHandle) {
         forget_placement();
         return;
     }
+    // Where the one-column window would sit, because that is the size the app
+    // starts at. The corner of the wide one, applied to the narrow one and then
+    // widened around its middle, crept up and left with every restart.
+    let at = anchored_origin((at.0 + size.0 / 2.0, at.1 + size.1 / 2.0), NARROW);
     let _ = std::fs::write(path, format!("{{\"x\": {}, \"y\": {}}}", at.0, at.1));
 }
 
@@ -405,9 +413,9 @@ fn set_layout(app: tauri::AppHandle, wide: bool) {
     let _ = app.run_on_main_thread(move || {
         if let Some(window) = handle.get_webview_window(PANEL) {
             let size = if wide {
-                tauri::LogicalSize::new(1180.0, 700.0)
+                tauri::LogicalSize::new(WIDE.0, WIDE.1)
             } else {
-                tauri::LogicalSize::new(720.0, 460.0)
+                tauri::LogicalSize::new(NARROW.0, NARROW.1)
             };
 
             // Where the middle of the window is now, before it changes size.
@@ -453,9 +461,9 @@ fn set_layout(app: tauri::AppHandle, wide: bool) {
 fn set_layout(app: tauri::AppHandle, wide: bool) {
     if let Some(window) = app.get_webview_window(PANEL) {
         let _ = window.set_size(if wide {
-            tauri::LogicalSize::new(1180.0, 700.0)
+            tauri::LogicalSize::new(WIDE.0, WIDE.1)
         } else {
-            tauri::LogicalSize::new(720.0, 460.0)
+            tauri::LogicalSize::new(NARROW.0, NARROW.1)
         });
     }
 }
@@ -465,6 +473,9 @@ fn hide(app: &tauri::AppHandle) {
     // Recorded on the way out: hiding is the moment the position stops changing,
     // and the panel is hidden far more often than the app is quit.
     remember_placement(app);
+    // A drop made while pinned is never waited on, and left this set to swallow
+    // the next click away instead.
+    DROPPED_RECENTLY.store(false, Ordering::Relaxed);
     on_main(app, |panel| panel.hide());
 }
 

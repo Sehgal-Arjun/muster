@@ -65,6 +65,9 @@ export function Actions({
               onClose();
             } else if (event.key === "Escape") {
               event.preventDefault();
+              // Answered. Heard again further up, with the sheet already gone,
+              // it would put the whole panel away.
+              event.stopPropagation();
               onClose();
             }
           }}

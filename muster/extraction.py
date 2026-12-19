@@ -129,6 +129,10 @@ class Extraction:
         return self.payload.get("deadlines") or []
 
 
+class ModelUnavailable(RuntimeError):
+    """Nobody answered. Says nothing about the document that was being asked about."""
+
+
 class SchemaError(ValueError):
     """The model returned something that is not the agreed shape."""
 
@@ -229,8 +233,17 @@ def _ask_model(prompt: str, model: str, timeout: int = 300) -> str:
     request = urllib.request.Request(
         OLLAMA_URL, data=body, headers={"Content-Type": "application/json"}
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return json.load(response).get("response", "")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.load(response).get("response", "")
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise ModelUnavailable(
+                f"Ollama does not have {model}. Run `ollama pull {model}`."
+            ) from exc
+        raise
+    except (urllib.error.URLError, ConnectionError) as exc:
+        raise ModelUnavailable("Ollama is not running. Start it and try again.") from exc
 
 
 def extract_one(
