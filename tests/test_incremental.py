@@ -264,3 +264,49 @@ def test_an_error_is_news_once_and_cleared_by_success(conn) -> None:
 
     syncstate.set_cursor(conn, "gmail", "101")
     assert syncstate.get(conn, "gmail").error is None
+
+
+def test_a_failure_that_is_not_the_messages_fault_does_not_move_the_cursor(
+    conn, cfg, monkeypatch
+) -> None:
+    """It was stepped over like an unparseable message, and lost for good."""
+    def locked(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr("muster.ingest.ingest_message", locked)
+    syncstate.set_cursor(conn, "gmail", "100")
+    message = _messages(1)[0]
+    connector = FakeGmail(added=[message.source_uid], listing=[message], history_id="200")
+    with pytest.raises(sqlite3.OperationalError):
+        incremental.sync(conn, cfg, connector)
+    assert syncstate.get(conn, "gmail").cursor == "100"
+
+
+def test_a_transaction_survives_somebody_else_writing_first(conn, cfg) -> None:
+    """Read, then write, with another connection's commit in between."""
+    import threading
+
+    from muster import db
+
+    other = db.connect(cfg.db_path)
+    other.execute("BEGIN IMMEDIATE")
+    insert = ("INSERT INTO sync_state (source, account, cursor) VALUES (?, '', '1')")
+    other.execute(insert, ("theirs",))
+
+    done = []
+
+    def mine() -> None:
+        own = db.connect(cfg.db_path)
+        with db.transaction(own):
+            own.execute("SELECT count(*) FROM sync_state").fetchone()
+            own.execute(insert, ("mine",))
+        done.append(True)
+        own.close()
+
+    thread = threading.Thread(target=mine)
+    thread.start()
+    thread.join(0.2)
+    other.execute("COMMIT")
+    other.close()
+    thread.join(10)
+    assert done == [True]

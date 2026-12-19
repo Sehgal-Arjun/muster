@@ -278,7 +278,7 @@ def embed_pending(
             for chunk_id in group.chunk_ids
         ]
         # One transaction per batch: the unit of work we are willing to lose.
-        conn.execute("BEGIN")
+        conn.execute("BEGIN IMMEDIATE")
         try:
             conn.executemany(
                 "INSERT OR REPLACE INTO vectors (chunk_id, model_id, embedding) VALUES (?, ?, ?)",
