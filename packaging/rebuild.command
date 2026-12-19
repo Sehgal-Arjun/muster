@@ -31,7 +31,7 @@ cd "$REPO" || exit 1
 bold() { printf "\033[1m%s\033[0m\n" "$*"; }
 fail() {
     printf "\n\033[31m%s\033[0m\n\n" "$*"
-    echo "Nothing was changed — the previously installed Muster is untouched."
+    echo "${STATE:-Nothing was changed — the previously installed Muster is still running.}"
     echo
     read -n 1 -s -r -p "Press any key to close this window."
     exit 1
@@ -64,17 +64,6 @@ echo "  node  $(command -v node)"
 echo "  cargo $(command -v cargo)"
 echo
 
-# --- stop the running copy -------------------------------------------------
-# Before building, not after: a half-replaced bundle under a live process is
-# worse than a few extra seconds without the panel.
-bold "Quitting Muster"
-osascript -e 'quit app "Muster"' >/dev/null 2>&1
-pkill -f "Muster.app/Contents/MacOS/muster-ui" 2>/dev/null
-pkill -f "target/release/bundle/macos/Muster.app" 2>/dev/null
-sleep 1
-echo "  stopped"
-echo
-
 # --- build -----------------------------------------------------------------
 cd "$REPO/ui" || fail "No ui/ directory in $REPO"
 
@@ -89,7 +78,9 @@ npm run tauri build || fail "The build failed. The error is above."
 echo
 
 # --- install ---------------------------------------------------------------
+# install.sh quits the running copy, and only now that there is one to replace it.
 bold "Installing"
+STATE="The install stopped partway. Fix the error and run this again."
 "$REPO/packaging/install.sh" || fail "Install failed. The error is above."
 
 printf "\n\033[32m%s\033[0m\n" "Muster is running the new build. Press ⌘⇧Space."
