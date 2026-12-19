@@ -15,7 +15,7 @@ from __future__ import annotations
 import math
 import re
 import sqlite3
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from muster.categories import DEFAULT_EXCLUDED
 from muster.temporal import apply as apply_temporal
@@ -222,19 +222,27 @@ def _discriminating_clauses(conn: sqlite3.Connection, match: str, n_chunks: int)
     if not match:
         return 1
     cap = max(int(n_chunks * DISCRIMINATING_SHARE), 1)
-    found = 0
-    for clause in match.split(" OR "):
-        try:
-            hits = conn.execute(
-                "SELECT count(*) FROM ("
-                " SELECT 1 FROM chunks_fts WHERE chunks_fts MATCH ? LIMIT ?)",
-                (clause, cap + 1),
-            ).fetchone()[0]
-        except sqlite3.OperationalError:
-            continue
-        if 0 < hits <= cap:
-            found += 1
+    found = sum(0 < _clause_hits(conn, clause, cap) <= cap for clause in match.split(" OR "))
     return max(found, 1)
+
+
+def _clause_hits(conn: sqlite3.Connection, clause: str, cap: int) -> int:
+    """How many chunks match, counting no further than one past ``cap``."""
+    try:
+        return conn.execute(
+            "SELECT count(*) FROM ("
+            " SELECT 1 FROM chunks_fts WHERE chunks_fts MATCH ? LIMIT ?)",
+            (clause, cap + 1),
+        ).fetchone()[0]
+    except sqlite3.OperationalError:
+        return 0
+
+
+def _is_discriminating(conn: sqlite3.Connection, clause: str, n_chunks: int) -> bool:
+    # A floor under the cap, or in an index of twenty documents every word that
+    # appears three times would count as a stopword.
+    cap = max(int(n_chunks * DISCRIMINATING_SHARE), 20)
+    return _clause_hits(conn, clause, cap) <= cap
 
 
 def _scaled_keyword_floor(
@@ -283,16 +291,133 @@ def collapse_duplicates(hits: list[Hit]) -> list[Hit]:
         return hits
 
     best: dict[str, Hit] = {}
-    order: list[str] = []
     for hit in hits:
-        key = hit.content_hash or f"doc:{hit.doc_id}"
+        key = _content_key(hit)
         if key not in best:
-            hit.copies = [hit.as_ref()]
+            hit.copies = hit.copies or [hit.as_ref()]
             best[key] = hit
-            order.append(key)
         else:
-            best[key].copies.append(hit.as_ref())
-    return [best[key] for key in order]
+            _add_copies(best[key], hit)
+    return list(best.values())
+
+
+def _content_key(hit: Hit) -> str:
+    return hit.content_hash or f"doc:{hit.doc_id}"
+
+
+def _add_copies(hit: Hit, other: Hit) -> None:
+    """Fold another hit for the same bytes into this one's list of copies."""
+    known = {ref.doc_id for ref in hit.copies}
+    hit.copies += [r for r in (other.copies or [other.as_ref()]) if r.doc_id not in known]
+
+
+# Titles read while looking for a name. Past this many, the words are in so many
+# names that being one of them says nothing.
+NAME_CANDIDATES = 2000
+# Words people put around a name without meaning them to be part of it. Commonness
+# in the index does not catch these: "my" is in too few chunks to count as a
+# stopword, and "my passport" then looked for a file with "my" in its name.
+NAME_FILLER = frozenset(
+    "a an and at by for from in is it me my of on or our the to where with your".split()
+)
+
+
+def name_search(
+    conn: sqlite3.Connection,
+    query: str,
+    *,
+    limit: int = DEFAULT_LIMIT,
+    since: str | None = None,
+    until: str | None = None,
+    origin: str | None = "captured",
+    source: str | None = None,
+    exclude_categories=DEFAULT_EXCLUDED,
+    min_score: float | None = None,  # accepted for symmetry; a name matches or not
+) -> list[Hit]:
+    """Documents called what was typed.
+
+    BM25 cannot see this. It sums over the whole text, so for "passport" a visa
+    form that says the word thirty times beats the file named Passport.jpeg,
+    whose scanned text says it once: that file was not in the first seventy-five
+    candidates. But the name is what a person gave it, and the likeliest thing
+    for them to type.
+
+    Every word typed has to be in the name, apart from filler and words
+    too common in this index to tell anything apart. Names closest to being nothing but the
+    query come first.
+    """
+    query, since, until, _span = apply_temporal(query, since, until)
+    words = list(dict.fromkeys(w.lower() for w in _WORD_RE.findall(query or "")))
+    if not words:
+        return []
+    total = conn.execute("SELECT count(*) FROM chunks").fetchone()[0]
+    words = [w for w in words if w not in NAME_FILLER]
+    if not words:
+        return []
+    # All of them common is different from some of them common: with nothing
+    # rarer to go on, a common word may still be the whole name.
+    words = [w for w in words if _is_discriminating(conn, f'"{w}"', total)] or words
+
+    where, params = _filter_clause(origin, since, until, source, exclude_categories)
+    params |= {
+        "match": "title : (" + " AND ".join(f'"{w}"' for w in words) + ")",
+        "n": NAME_CANDIDATES,
+    }
+    rows = conn.execute(
+        f"""
+        SELECT min(c.id) AS chunk_id, d.id AS doc_id,
+               d.title, d.source, d.source_uid, d.doc_date, d.counterparty,
+               d.content_hash, substr(c.text, 1, 220) AS snippet
+        FROM chunks_fts
+        JOIN chunks c ON c.id = chunks_fts.rowid
+        JOIN docs   d ON d.id = c.doc_id
+        WHERE chunks_fts MATCH :match{where}
+        GROUP BY d.id
+        LIMIT :n
+        """,
+        params,
+    ).fetchall()
+
+    hits = [
+        Hit(
+            doc_id=row["doc_id"], chunk_id=row["chunk_id"], title=row["title"],
+            source=row["source"], source_uid=row["source_uid"], doc_date=row["doc_date"],
+            counterparty=row["counterparty"],
+            score=len(words) / max(len(_WORD_RE.findall(row["title"] or "")), len(words)),
+            snippet=" ".join((row["snippet"] or "").split()),
+            content_hash=row["content_hash"],
+        )
+        for row in rows
+    ]
+    # Newest first among equals: of two passports, the current one.
+    hits.sort(key=lambda h: h.doc_date, reverse=True)
+    hits.sort(key=lambda h: -h.score)
+    return collapse_duplicates(hits)[:limit]
+
+
+def _prioritised(conn: sqlite3.Connection, hits: list[Hit]) -> list[Hit]:
+    """Those of ``hits`` the owner has said come first, in the order given.
+
+    Each is pointed at the copy in the chosen place. The same bytes attached to an
+    old email are the same result, and the one kept on purpose is the one to open.
+    """
+    from muster import priorities
+
+    paths = priorities.all_paths(conn)
+    if not paths:
+        return []
+    where = priorities.file_paths(
+        conn, [ref.doc_id for hit in hits for ref in hit.copies]
+    )
+    out = []
+    for hit in hits:
+        for ref in hit.copies:
+            if priorities.covering(where.get(ref.doc_id), paths):
+                hit.doc_id, hit.title, hit.doc_date = ref.doc_id, ref.title, ref.doc_date
+                hit.source, hit.source_uid = ref.source, ref.source_uid
+                out.append(hit)
+                break
+    return out
 
 
 def _collapse_to_docs(
@@ -490,39 +615,32 @@ def reciprocal_rank_fusion(
     gives identical recall and MRR, which is what it looks like when the only
     thing being changed is a tie.
     """
-    scores: dict[int, float] = {}
-    representative: dict[int, Hit] = {}
-    arms: dict[int, dict[str, int]] = {}
+    from muster.config import load_config
+
+    # Fused per file rather than per document. Each arm has already collapsed
+    # identical copies to the one it liked best, and they need not like the same
+    # one: counted apart, a file both arms ranked first scored as if neither
+    # agreed with the other.
+    by_content = load_config().search.dedupe_by_content
+    fused: dict[str, Hit] = {}
     weights = weights or [1.0] * len(rankings)
     names = names or [f"arm{i}" for i in range(len(rankings))]
 
     for ranking, weight, name in zip(rankings, weights, names, strict=True):
         for rank, hit in enumerate(ranking, start=1):
-            scores[hit.doc_id] = scores.get(hit.doc_id, 0.0) + weight / (k + rank)
-            arms.setdefault(hit.doc_id, {})[name] = rank
-            # Keep the first list's snippet: keyword snippets show the match,
-            # vector ones are just the head of the chunk.
-            representative.setdefault(hit.doc_id, hit)
+            key = _content_key(hit) if by_content else f"doc:{hit.doc_id}"
+            if key not in fused:
+                # Keep the first list's snippet: keyword snippets show the match,
+                # vector ones are just the head of the chunk.
+                fused[key] = replace(
+                    hit, score=0.0, arms={}, copies=list(hit.copies or [hit.as_ref()])
+                )
+            else:
+                _add_copies(fused[key], hit)
+            fused[key].score += weight / (k + rank)
+            fused[key].arms.setdefault(name, rank)
 
-    fused = []
-    for doc_id, score in scores.items():
-        hit = representative[doc_id]
-        fused.append(
-            Hit(
-                doc_id=hit.doc_id,
-                chunk_id=hit.chunk_id,
-                title=hit.title,
-                source=hit.source,
-                source_uid=hit.source_uid,
-                doc_date=hit.doc_date,
-                counterparty=hit.counterparty,
-                score=score,
-                snippet=hit.snippet,
-                content_hash=hit.content_hash,
-                arms=arms.get(doc_id, {}),
-            )
-        )
-    return collapse_duplicates(sorted(fused, key=lambda h: (-h.score, h.doc_date)))[:limit]
+    return sorted(fused.values(), key=lambda h: (-h.score, h.doc_date))[:limit]
 
 
 def hybrid_search(
@@ -560,12 +678,23 @@ def hybrid_search(
     from muster.config import load_config
 
     cfg = load_config().search
+    rankings = [keyword, vector]
+    weights = [cfg.rrf_keyword_weight, cfg.rrf_vector_weight]
+    names = ["keyword", "vector"]
+    named = name_search(conn, query, limit=depth, **filters)
+    if named:
+        rankings.append(named)
+        weights.append(cfg.rrf_name_weight)
+        names.append("name")
+    # Asked about what already matched, so a prioritised folder can change the
+    # order of the results and never what is in them.
     fused = reciprocal_rank_fusion(
-        [keyword, vector],
-        limit=limit,
-        weights=[cfg.rrf_keyword_weight, cfg.rrf_vector_weight],
-        names=["keyword", "vector"],
+        rankings, limit=depth * len(rankings), weights=weights, names=names
     )
+    for rank, hit in enumerate(_prioritised(conn, fused), start=1):
+        hit.score += cfg.rrf_priority_weight / (RRF_K + rank)
+        hit.arms["priority"] = rank
+    fused = sorted(fused, key=lambda h: (-h.score, h.doc_date))[:limit]
     fused_floor = _floor("hybrid")
     if fused_floor:
         fused = [hit for hit in fused if hit.score >= fused_floor]

@@ -23,6 +23,8 @@ const hit = (over: Partial<SearchResponse["results"][number]> = {}) => ({
   sender: { name: "Bob Fischer", address: "bob@example.com" },
   category: null,
   attachment_count: 0,
+  path: null,
+  priority: null,
   content_hash: "1111111111111111111111111111111111111111111111111111111111111111",
   preview: false,
   sources: [

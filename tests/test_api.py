@@ -52,7 +52,7 @@ def test_a_hit_has_every_documented_field(client) -> None:
     hit = client.get("/search", params={"q": "warehouse lease renewal"}).json()["results"][0]
     assert set(hit) == {
         "rank", "doc_id", "title", "snippet", "date", "source", "kind", "mime",
-        "counterparty", "sender", "category", "attachment_count", "content_hash",
+        "counterparty", "sender", "category", "attachment_count", "content_hash", "path", "priority",
         "preview", "sources", "score",
     }
     assert hit["rank"] == 1
@@ -1113,3 +1113,14 @@ def test_a_name_that_is_not_a_name_is_refused(client, tmp_path) -> None:
     })
     assert response.status_code == 409
     assert (source / "a.pdf").exists()
+
+
+def test_a_folder_can_be_put_first_and_back(client) -> None:
+    assert client.get("/priorities").json() == {"paths": []}
+    assert client.post("/priorities", json={"path": "/d/Common/"}).json() == {
+        "paths": ["/d/Common"]
+    }
+    assert client.post("/priorities", json={"path": "/d/Common", "on": False}).json() == {
+        "paths": []
+    }
+    assert client.post("/priorities", json={"path": "Common"}).status_code == 400

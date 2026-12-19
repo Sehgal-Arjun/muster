@@ -130,6 +130,12 @@ class SearchConfig:
     # Drop results below this fraction of the best hit. Scale-free, and what
     # removes the flat tail that RRF in particular produces.
     min_score_ratio: float = 0.25
+    # What being called the query, and being in a place the owner put first, are
+    # worth beside the two arms. See `name_search` and `priorities`. The name is
+    # above 1.0 for the same reason the vector arm is below it: so the file called
+    # "passport" cannot tie with the form that says it most.
+    rrf_name_weight: float = 1.1
+    rrf_priority_weight: float = 1.0
     # Unequal so RRF can never tie two arms at rank 1. Not a relevance weight:
     # any value below 1.0 scores identically on the real query set, so this
     # only decides ties, and it decides them toward exact lexical evidence.
@@ -262,10 +268,12 @@ def load_config(home: Path | None = None) -> Config:
             party_weight=float(search.get("party_weight", 1.0)),
             text_weight=float(search.get("text_weight", 1.0)),
             min_score_keyword=float(search.get("min_score_keyword", 4.0)),
-            min_score_vector=float(search.get("min_score_vector", 0.45)),
+            min_score_vector=float(search.get("min_score_vector", 0.55)),
             min_score_hybrid=float(search.get("min_score_hybrid", 0.0)),
             min_score_ratio=float(search.get("min_score_ratio", 0.25)),
             rrf_keyword_weight=float(search.get("rrf_keyword_weight", 1.0)),
+            rrf_name_weight=float(search.get("rrf_name_weight", 1.1)),
+            rrf_priority_weight=float(search.get("rrf_priority_weight", 1.0)),
             rrf_vector_weight=float(search.get("rrf_vector_weight", 0.9)),
             dedupe_by_content=bool(search.get("dedupe_by_content", True)),
         ),

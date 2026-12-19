@@ -115,6 +115,17 @@ subject = "(?i)\\b(?:code|verification|sign[- ]?in|login|secure link|one[- ]?tim
 Providing `[[redaction.rules]]` replaces the built-in list rather than adding
 to it.
 
+## Putting a folder first
+
+```sh
+muster prioritize ~/Documents/Important            # its files lead when they match
+muster prioritize ~/Documents/Important --remove
+muster prioritize                                  # list them
+```
+
+Or ⌘K on a result in the panel. It changes the order of results, never what
+matches.
+
 ## Removing documents
 
 ```sh
