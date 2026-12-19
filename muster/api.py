@@ -18,6 +18,7 @@ update.
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 import threading
 import time
@@ -591,7 +592,8 @@ def _why_empty(
 # --- app ------------------------------------------------------------------
 
 
-def create_app(cfg: Config | None = None) -> FastAPI:
+def create_app(cfg: Config | None = None, *, any_host: bool = False) -> FastAPI:
+    """The app. ``any_host`` is for a deliberate bind to a routable address."""
     cfg = cfg or load_config()
     store = BlobStore(cfg.blob_dir)
 
@@ -617,10 +619,30 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         CORSMiddleware,
         # The Tauri shell and a browser during development. Nothing else: this
         # serves an entire personal mailbox with no authentication.
-        allow_origin_regex=r"^(tauri://localhost|http://localhost(:\d+)?|http://127\.0\.0\.1(:\d+)?)$",
+        allow_origin_regex=ALLOWED_ORIGIN.pattern,
         allow_methods=["GET", "POST", "DELETE"],
         allow_headers=["*"],
     )
+
+    @app.middleware("http")
+    async def _only_this_machine(request: Request, call_next):
+        """Refuse a web page that has found its way here through a browser.
+
+        Listening on loopback keeps other machines out, not other sites. A page
+        whose hostname re-resolves to 127.0.0.1 is same-origin with this server,
+        so CORS never applies to it; its Host header still names the site. And a
+        POST with no body is sent cross-origin without asking first, so CORS
+        hides the answer but not the effect.
+        """
+        host = (request.url.hostname or "").lower()
+        if not any_host and not _is_local(host):
+            return _refused("this server only answers to localhost")
+        origin = request.headers.get("origin")
+        if request.method not in ("GET", "HEAD", "OPTIONS") and origin and not (
+            ALLOWED_ORIGIN.fullmatch(origin)
+        ):
+            return _refused("not from this origin")
+        return await call_next(request)
 
     @app.exception_handler(ApiError)
     async def _api_error(_request: Request, exc: ApiError) -> JSONResponse:
@@ -1341,9 +1363,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
         mime = row["mime"] or "application/octet-stream"
         headers = {
-            "Content-Disposition": (
-                f'{"attachment" if download else "inline"}; filename="{path.name}"'
-            ),
+            **_served_as(mime, path.name, download),
             # Unlike a blob, a path is not a hash — the bytes behind it can
             # change, so this must be revalidated rather than cached forever.
             "Cache-Control": "private, no-cache",
@@ -1357,6 +1377,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     @app.get("/thumb/{doc_id}")
     def thumb(
         doc_id: int,
+        request: Request,
         size: int = Query(96, ge=16, le=512),
         _db: None = Depends(require_db),
     ) -> Response:
@@ -1374,15 +1395,13 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         png = _thumbnail(cfg, store, row, size)
         if png is None:
             raise ApiError(404, "not_found", "No preview for this document.")
-        return Response(
-            content=png,
-            media_type="image/png",
-            headers={
-                # Keyed by content hash, so it can never go stale.
-                "Cache-Control": "private, max-age=31536000, immutable",
-                "ETag": f'"{row["content_hash"]}-{size}"',
-            },
-        )
+        etag = f'"{row["content_hash"]}-{size}"'
+        # Asked for by document, and a document's file can be edited, so the
+        # browser checks each time; unchanged costs a 304.
+        headers = {"Cache-Control": "private, no-cache", "ETag": etag}
+        if request.headers.get("if-none-match") == etag:
+            return Response(status_code=304, headers=headers)
+        return Response(content=png, media_type="image/png", headers=headers)
 
     @app.get("/blob/{content_hash}")
     def blob(
@@ -1405,9 +1424,8 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             raise ApiError(404, "not_found", f"No blob {content_hash}.") from exc
 
         mime, filename = _blob_identity(conn, content_hash)
-        disposition = "attachment" if download else "inline"
         headers = {
-            "Content-Disposition": f'{disposition}; filename="{filename}"',
+            **_served_as(mime, filename, download),
             # The URL is the hash of the body, so this can never go stale.
             "Cache-Control": "private, max-age=31536000, immutable",
             "ETag": f'"{content_hash}"',
@@ -1552,6 +1570,48 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
 
 # --- helpers --------------------------------------------------------------
+
+
+# Where the panel runs, and a browser during development.
+ALLOWED_ORIGIN = re.compile(
+    r"^(tauri://localhost|http://localhost(:\d+)?|http://127\.0\.0\.1(:\d+)?)$"
+)
+
+
+def _is_local(host: str) -> bool:
+    return host in ("localhost", "127.0.0.1", "::1", "[::1]")
+
+
+def _refused(message: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=403, content={"error": {"code": "forbidden", "message": message}}
+    )
+
+
+# What may be drawn in place. Everything else downloads: an .html attachment
+# opened from here would run its scripts on this server's own origin, with the
+# whole mailbox to read. SVG is an image that can carry scripts, so it is out.
+_INLINE = re.compile(r"application/pdf|image/(?!svg)[\w.+-]+", re.IGNORECASE)
+
+
+def _served_as(mime: str, filename: str, download: bool) -> dict[str, str]:
+    """Headers for handing over bytes that came from a stranger."""
+    from urllib.parse import quote
+
+    inline = not download and _INLINE.fullmatch(mime.split(";")[0].strip())
+    # Header values are latin-1. macOS puts a narrow space in every screenshot's
+    # name, so the real one is sent encoded, beside a plain one for old clients.
+    plain = "".join(c if " " <= c <= "~" and c not in '"\\' else "_" for c in filename)
+    headers = {
+        "Content-Disposition": (
+            f'{"inline" if inline else "attachment"}; filename="{plain}"; '
+            f"filename*=UTF-8''{quote(filename, safe='')}"
+        ),
+        "X-Content-Type-Options": "nosniff",
+    }
+    if not inline:
+        headers["Content-Security-Policy"] = "sandbox; default-src 'none'"
+    return headers
 
 
 def _meta(row: sqlite3.Row) -> dict:
@@ -1876,4 +1936,4 @@ def serve(
 ) -> None:
     import uvicorn
 
-    uvicorn.run(create_app(cfg), host=host, port=port, log_level="info", reload=reload)
+    uvicorn.run(create_app(cfg, any_host=not _is_local(host)), host=host, port=port, log_level="info", reload=reload)
