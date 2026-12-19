@@ -15,7 +15,14 @@ import { isPast, shortDate } from "../dates";
  */
 
 
-export function HomeView({ onOpenProcess }: { onOpenProcess: (slug: string) => void }) {
+export function HomeView({
+  active,
+  onOpenProcess,
+}: {
+  /** False while something else on screen owns the arrows and Enter. */
+  active: boolean;
+  onOpenProcess: (slug: string) => void;
+}) {
   const [home, setHome] = useState<Home | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Only after a beat: a warm answer arrives in ~2s and a flash of "working"
@@ -64,6 +71,7 @@ export function HomeView({ onOpenProcess }: { onOpenProcess: (slug: string) => v
   }, []);
 
   useEffect(() => {
+    if (!active) return;
     const onKey = (event: KeyboardEvent) => {
       const rows = home?.processes ?? [];
       if (!rows.length) return;
@@ -91,7 +99,7 @@ export function HomeView({ onOpenProcess }: { onOpenProcess: (slug: string) => v
     // screen showing is the one that should own its keys.
     document.addEventListener("keydown", onKey, true);
     return () => document.removeEventListener("keydown", onKey, true);
-  }, [home, selected, onOpenProcess]);
+  }, [active, home, selected, onOpenProcess]);
 
   if (error) {
     return (

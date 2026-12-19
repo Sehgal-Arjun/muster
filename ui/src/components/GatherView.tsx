@@ -174,10 +174,10 @@ export function GatherView({
       }
       const open = view.open_items.items;
       if (!open.length) return;
-      if (event.key === "ArrowDown" || event.key === "j") {
+      if (event.key === "ArrowDown") {
         event.preventDefault();
         setSelected((i) => Math.min(i + 1, open.length - 1));
-      } else if (event.key === "ArrowUp" || event.key === "k") {
+      } else if (event.key === "ArrowUp") {
         event.preventDefault();
         setSelected((i) => Math.max(i - 1, 0));
       } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "d") {

@@ -38,7 +38,8 @@ export function ResultRow({
 }: {
   hit: Hit;
   selected: boolean;
-  onSelect: () => void;
+  /** Absent where pointing at a row should not select it. */
+  onSelect?: () => void;
   /** Read it here — the same thing Enter does. */
   onOpen: () => void;
 }) {

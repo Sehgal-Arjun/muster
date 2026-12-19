@@ -222,10 +222,16 @@ export function DocView({
       const meta = event.metaKey || event.ctrlKey;
       const scroller = scrollRef.current;
 
-      // In split mode the arrows belong to the list and the letters to the query
-      // field: a document that also claimed j and k would scroll while the
-      // reader was typing. The ⌘ keys still act on what is open, because nothing
-      // else wants them.
+      if (event.isComposing) return;
+      // Paging is nobody else's, in either layout.
+      if (event.key === "PageDown" || event.key === "PageUp") {
+        event.preventDefault();
+        const page = (scroller?.clientHeight ?? 0) * 0.9;
+        scroller?.scrollBy({ top: event.key === "PageDown" ? page : -page });
+        return;
+      }
+      // In split mode the arrows belong to the list. The ⌘ keys still act on
+      // what is open, because nothing else wants them.
       if (!keys && !meta) return;
 
       if (meta && event.key.toLowerCase() === "o") {
@@ -237,7 +243,10 @@ export function DocView({
       if (meta && event.key.toLowerCase() === "c") {
         // Never override a real selection: the user asked to copy that, not the
         // whole body.
+        // Asked of the field too: its selection is not part of the document's.
         if (window.getSelection()?.toString()) return;
+        const field = document.activeElement;
+        if (field instanceof HTMLInputElement && field.selectionStart !== field.selectionEnd) return;
         event.preventDefault();
         void navigator.clipboard.writeText(doc?.text ?? "");
         setFlash("Body copied");
@@ -261,8 +270,8 @@ export function DocView({
         return;
       }
 
-      const down = event.key === "ArrowDown" || event.key === "j";
-      const up = event.key === "ArrowUp" || event.key === "k";
+      const down = event.key === "ArrowDown";
+      const up = event.key === "ArrowUp";
       if (!down && !up) return;
       event.preventDefault();
 
