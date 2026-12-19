@@ -171,6 +171,12 @@ DEFAULT_REDACTION_RULES = (
             r"(?i)\b(?:code|verification|verify|sign[- ]?in|log[- ]?in|login|"
             r"secure link|magic link|one[- ]?time|otp|passcode|password|"
             r"authenticate|confirm your (?:email|account)|2fa)\b"
+            # The same mail in German, which joins its words: \bcode\b does not
+            # match Bestätigungscode.
+            r"|\b(?:best(?:ä|a\u0308|ae)tigungs|anmelde|sicherheits|verifizierungs|"
+            r"einmal|zugangs|aktivierungs|freigabe|login)-?(?:code|link|pin)\b"
+            r"|\b(?:\w*pass?wort|\w*kennwort|[ms]?tan|verifizier\w*)\b"
+            r"|\bbest(?:ä|a\u0308|ae)tigen? (?:sie )?(?:deine?|ihre?n?) (?:e-?mail|konto)"
         ),
     ),
 )
