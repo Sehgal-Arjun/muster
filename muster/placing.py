@@ -26,6 +26,7 @@ did so it can be undone.
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import sqlite3
 import re
@@ -33,7 +34,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from muster import folders
+from muster import fileingest, folders
+from muster.db import transaction
 
 log = logging.getLogger(__name__)
 
@@ -124,8 +126,11 @@ def file_text(path: Path, budget: int = TEXT_BUDGET) -> str:
         from muster.extract import extract_text
 
         # Only as much as the budget needs: placing a 40MB PDF should not read
-        # all of it to learn that it is a lease.
-        data = path.open("rb").read(2_000_000)
+        # all of it to learn that it is a lease. A Word file is a zip, whose
+        # table of contents is at the end, so part of one is nothing.
+        zipped = path.suffix.lower() in (".docx", ".pages")
+        with path.open("rb") as handle:
+            data = handle.read(100_000_000 if zipped else 2_000_000)
         mime, _ = mimetypes.guess_type(path.name)
         return extract_text(data, mime, path.name)[:budget]
     except Exception as exc:  # noqa: BLE001 — unparseable is a normal case here
@@ -713,6 +718,31 @@ class Move:
     to_path: str
 
 
+def _rename(source: Path, target: Path) -> None:
+    """Move a file, never onto another one.
+
+    Checking first and then moving leaves a moment for something to arrive, and
+    a move replaces it without a word. Creating the name is the check here: both
+    a link and an exclusive open fail if anything has it, broken links included.
+    """
+    try:
+        try:
+            os.link(source, target, follow_symlinks=False)
+        except FileExistsError:
+            raise
+        except OSError:
+            # Another disk, or one that has no links. Claim the name, then copy.
+            os.close(os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            try:
+                shutil.copy2(source, target)
+            except BaseException:
+                target.unlink()
+                raise
+    except FileExistsError as exc:
+        raise MoveRefused(f"already exists: {target}") from exc
+    source.unlink()
+
+
 def move(
     conn: sqlite3.Connection,
     path: str | Path,
@@ -754,16 +784,17 @@ def move(
     if target == source:
         raise MoveRefused("already there")
 
-    shutil.move(str(source), str(target))
-
-    doc_id = _repoint(conn, str(source), str(target))
-    conn.execute(
-        "INSERT INTO file_moves (doc_id, from_path, to_path, moved_at)"
-        " VALUES (?, ?, ?, ?)",
-        (doc_id, str(source), str(target),
-         datetime.now(UTC).isoformat(timespec="seconds")),
-    )
-    conn.commit()
+    # The file moves last, so a record that cannot be written moves nothing. The
+    # other order left a moved file with no way to undo it.
+    with transaction(conn):
+        doc_id = _repoint(conn, str(source), str(target))
+        conn.execute(
+            "INSERT INTO file_moves (doc_id, from_path, to_path, moved_at)"
+            " VALUES (?, ?, ?, ?)",
+            (doc_id, str(source), str(target),
+             datetime.now(UTC).isoformat(timespec="seconds")),
+        )
+        _rename(source, target)
     return Move(doc_id=doc_id, from_path=str(source), to_path=str(target))
 
 
@@ -785,14 +816,13 @@ def _repoint(conn: sqlite3.Connection, old: str, new: str) -> int | None:
     except (TypeError, ValueError):
         meta = {}
     meta["path"] = new
+    # Whatever the index remembers at the new path is a file that is no longer
+    # there, or the move would have been refused.
     conn.execute(
-        # missing_since cleared: if the sweep had already marked it gone, the file
-        # is demonstrably here — we just moved it. The title follows the name,
-        # because for a file the title *is* the name and search shows it.
-        "UPDATE docs SET source_uid = ?, meta_json = ?, title = ?,"
-        " missing_since = NULL WHERE id = ?",
-        (new, json.dumps(meta), Path(new).name, row["id"]),
+        "DELETE FROM docs WHERE source = 'file' AND source_uid = ? AND id != ?",
+        (new, row["id"]),
     )
+    fileingest.repoint(conn, row["id"], Path(new), meta)
     return int(row["id"])
 
 
@@ -815,11 +845,11 @@ def undo(conn: sqlite3.Connection, move_id: int) -> Move:
     if not back.parent.is_dir():
         raise MoveRefused(f"the folder it came from is gone: {back.parent}")
 
-    shutil.move(str(current), str(back))
-    _repoint(conn, str(current), str(back))
-    conn.execute(
-        "UPDATE file_moves SET undone_at = ? WHERE id = ?",
-        (datetime.now(UTC).isoformat(timespec="seconds"), move_id),
-    )
-    conn.commit()
+    with transaction(conn):
+        _repoint(conn, str(current), str(back))
+        conn.execute(
+            "UPDATE file_moves SET undone_at = ? WHERE id = ?",
+            (datetime.now(UTC).isoformat(timespec="seconds"), move_id),
+        )
+        _rename(current, back)
     return Move(doc_id=row["doc_id"], from_path=str(current), to_path=str(back))

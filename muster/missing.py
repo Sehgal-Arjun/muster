@@ -142,7 +142,9 @@ def sweep_files(
     if not roots_read:
         return 0, 0, 0
 
-    resolved = [str(root.resolve()) for root in roots_read]
+    # Both spellings: paths are stored as they were walked, so under a root that
+    # is a symlink the resolved form alone matches nothing.
+    resolved = {str(form) for root in roots_read for form in (root, root.resolve())}
 
     def under_a_read_root(path: str) -> bool:
         return any(path == root or path.startswith(root + "/") for root in resolved)
