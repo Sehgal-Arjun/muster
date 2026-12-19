@@ -119,7 +119,7 @@ def sync(
     outcome = Outcome(mode="incremental", considered=len(added))
 
     if removed:
-        from muster.missing import mark_missing
+        from muster.missing import mark_missing, with_attachments
 
         ids = [
             row[0]
@@ -129,7 +129,9 @@ def sync(
                 (SOURCE, *removed),
             )
         ]
-        outcome.removed = mark_missing(conn, ids, reason="deleted in Gmail")
+        outcome.removed = mark_missing(
+            conn, with_attachments(conn, ids), reason="deleted in Gmail"
+        )
 
     if added:
         # Gmail reports a message as added for label changes too, so most of
@@ -142,6 +144,18 @@ def sync(
             )
         }
         fresh = [mid for mid in added if mid not in known]
+        if returned := [mid for mid in added if mid in known]:
+            from muster.missing import unmark, with_attachments
+
+            ids = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT id FROM docs WHERE source = ? AND source_uid IN (%s)"
+                    % ",".join("?" * len(returned)),
+                    (SOURCE, *returned),
+                )
+            ]
+            unmark(conn, with_attachments(conn, ids))
         outcome.counts = ingest_stream(
             conn, store, cfg, SOURCE,
             connector.fetch_ids(fresh),

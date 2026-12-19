@@ -54,10 +54,6 @@ class FakeGmail:
             raise HistoryTooOld("expired")
         return list(self._added), list(self._removed), self._history_id
 
-    def history_since(self, cursor):
-        added, _removed, newest = self.changes_since(cursor)
-        return added, newest
-
     def fetch_ids(self, ids, *, skip=None):
         ids = list(ids)
         self.fetched.extend(ids)
@@ -310,3 +306,72 @@ def test_a_transaction_survives_somebody_else_writing_first(conn, cfg) -> None:
     other.close()
     thread.join(10)
     assert done == [True]
+
+
+def _with_attachment(conn, cfg):
+    """A message in the index that has a document extracted from an attachment."""
+    from muster.connectors.mbox import MboxConnector
+
+    messages = list(MboxConnector(FIXTURE).fetch())
+    syncstate.set_cursor(conn, "gmail", "100")
+    incremental.sync(conn, cfg, FakeGmail(
+        added=[m.source_uid for m in messages], listing=messages, history_id="200"))
+    row = conn.execute(
+        "SELECT d.source_uid, a.extracted_doc_id FROM attachments a JOIN docs d"
+        " ON d.id = a.doc_id WHERE a.extracted_doc_id IS NOT NULL"
+    ).fetchone()
+    return row[0], row[1]
+
+
+def test_a_deleted_message_takes_its_attachments_and_brings_them_back(conn, cfg) -> None:
+    uid, child = _with_attachment(conn, cfg)
+
+    def hidden() -> bool:
+        return bool(conn.execute(
+            "SELECT missing_since FROM docs WHERE id = ?", (child,)).fetchone()[0])
+
+    incremental.sync(conn, cfg, FakeGmail(removed=[uid], history_id="300"))
+    assert hidden()
+    incremental.sync(conn, cfg, FakeGmail(added=[uid], history_id="400"))
+    assert not hidden()
+
+
+def test_purging_a_message_purges_its_attachments(conn, cfg) -> None:
+    from muster.purge import purge
+
+    uid, child = _with_attachment(conn, cfg)
+    purge(conn, uid_prefix=uid)
+    assert not conn.execute("SELECT 1 FROM docs WHERE id = ?", (child,)).fetchone()
+
+
+@pytest.mark.parametrize("label", ["SPAM", "TRASH", "DRAFT"])
+def test_mail_gmail_does_not_show_is_not_indexed(conn, cfg, label) -> None:
+    message = _messages(1)[0]
+    message.meta["labels"] = [label]
+    syncstate.set_cursor(conn, "gmail", "100")
+    outcome = incremental.sync(
+        conn, cfg, FakeGmail(added=[message.source_uid], listing=[message]))
+    assert outcome.counts.created == 0
+
+
+def test_trash_and_rescue_are_read_from_the_history_feed() -> None:
+    from muster.connectors.gmail import GmailConnector
+
+    def change(kind, uid, *labels):
+        return {kind: [{"message": {"id": uid}, "labelIds": list(labels)}]}
+
+    class Service:
+        def users(self): return self
+        def history(self): return self
+        def list(self, **kwargs): return self
+        def execute(self):
+            return {"historyId": "9", "history": [
+                change("messagesAdded", "new"),
+                change("labelsAdded", "starred", "STARRED"),
+                change("labelsAdded", "binned", "TRASH"),
+                change("labelsAdded", "rescued", "TRASH"),
+                change("labelsRemoved", "rescued", "TRASH"),
+            ]}
+
+    added, removed, newest = GmailConnector("c", "t", service=Service()).changes_since("1")
+    assert (added, removed, newest) == (["new", "rescued"], ["binned"], "9")

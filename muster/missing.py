@@ -33,6 +33,20 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+def with_attachments(conn: sqlite3.Connection, doc_ids: list[int]) -> list[int]:
+    """These messages and the documents extracted from their attachments.
+
+    An attachment is searched for in its own right, so hiding a deleted message
+    without it left the invoice in the results and only the cover note gone.
+    """
+    children = conn.execute(
+        "SELECT extracted_doc_id FROM attachments WHERE extracted_doc_id IS NOT NULL"
+        " AND doc_id IN (SELECT value FROM json_each(?))",
+        (json.dumps(doc_ids),),
+    )
+    return [*doc_ids, *(row[0] for row in children)]
+
+
 def mark_missing(conn: sqlite3.Connection, doc_ids: list[int], *, reason: str) -> int:
     """Flag documents whose original is gone. Already-marked rows keep their date."""
     if not doc_ids:

@@ -173,3 +173,11 @@ def test_the_suite_cannot_reach_the_real_index() -> None:
     from muster.config import muster_home
 
     assert muster_home() != Path("~/.muster").expanduser().resolve()
+
+
+def test_an_underscore_in_a_prefix_is_an_underscore(mixed) -> None:
+    from muster.purge import plan
+
+    uid = mixed.execute("SELECT source_uid FROM docs LIMIT 1").fetchone()[0]
+    assert plan(mixed, uid_prefix=uid).docs >= 1
+    assert plan(mixed, uid_prefix="_" * len(uid)).docs == 0
