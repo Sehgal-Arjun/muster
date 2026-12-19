@@ -23,6 +23,7 @@ import sqlite3
 import threading
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -308,20 +309,28 @@ def _view_key(conn: sqlite3.Connection, process) -> str:
     """
     from muster import extraction
 
-    docs = conn.execute("SELECT count(*), coalesce(max(id), 0) FROM docs").fetchone()
-    anchors = conn.execute(
-        "SELECT count(*), coalesce(max(id), 0) FROM process_anchors WHERE process_id = ?",
-        (process.id,),
-    ).fetchone()
-    extracted = conn.execute(
-        "SELECT count(*) FROM doc_extractions WHERE extractor_version = ?",
-        (extraction.EXTRACTOR_VERSION,),
-    ).fetchone()[0]
-    dismissed = conn.execute(
-        "SELECT count(*) FROM item_dismissals WHERE process_id = ?", (process.id,)
-    ).fetchone()[0]
-    return "|".join(str(x) for x in (
-        docs[0], docs[1], anchors[0], anchors[1], extracted, dismissed,
+    def rows(sql: str, *args) -> list[tuple]:
+        return [tuple(row) for row in conn.execute(sql, args)]
+
+    # Contents where they can change in place. Counting them missed an anchor
+    # swapped for another, whose id SQLite reuses.
+    return repr((
+        # "Overdue" is a different answer tomorrow.
+        datetime.now().date().isoformat(),
+        rows("SELECT count(*), max(id), count(missing_since), max(ingested_at) FROM docs"),
+        rows("SELECT count(*), count(undone_at) FROM file_moves"),
+        rows(
+            "SELECT kind, value FROM process_anchors WHERE process_id = ? ORDER BY 1, 2",
+            process.id,
+        ),
+        rows(
+            "SELECT item_key, verdict, note FROM item_dismissals WHERE process_id = ?"
+            " ORDER BY 1", process.id,
+        ),
+        rows(
+            "SELECT count(*) FROM doc_extractions WHERE extractor_version = ?",
+            extraction.EXTRACTOR_VERSION,
+        ),
         extraction.EXTRACTOR_VERSION,
     ))
 
