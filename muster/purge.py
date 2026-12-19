@@ -13,6 +13,7 @@ mail is a `muster sync` away precisely because the originals survive.
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 from dataclasses import dataclass, field
@@ -53,8 +54,10 @@ def _selector(
         clauses.append("d.source = :source")
         params["source"] = source
     if uid_prefix:
-        clauses.append("d.source_uid LIKE :uid_prefix")
-        params["uid_prefix"] = f"{uid_prefix}%"
+        # Not LIKE: an underscore there matches any character, so a purge of
+        # /d/my_files/ would have taken /d/my-files/ with it.
+        clauses.append("substr(d.source_uid, 1, length(:uid_prefix)) = :uid_prefix")
+        params["uid_prefix"] = uid_prefix
     if category:
         clauses.append("d.category = :category")
         params["category"] = category
@@ -65,6 +68,14 @@ def _selector(
     if not clauses:
         raise ValueError("refusing to purge without a selector")
     return " AND ".join(clauses), params
+
+
+def _matching(conn: sqlite3.Connection, where: str, params: dict) -> list[int]:
+    """The documents selected, and what was extracted from their attachments."""
+    from muster.missing import with_attachments
+
+    ids = [row[0] for row in conn.execute(f"SELECT d.id FROM docs d WHERE {where}", params)]
+    return list(dict.fromkeys(with_attachments(conn, ids)))
 
 
 def plan(
@@ -79,9 +90,7 @@ def plan(
     """What a purge would remove. Always run before doing it."""
     where, params = _selector(source, uid_prefix, category, sender_filter, missing)
 
-    ids = [
-        row[0] for row in conn.execute(f"SELECT d.id FROM docs d WHERE {where}", params)
-    ]
+    ids = _matching(conn, where, params)
     if not ids:
         return PurgePlan(0, 0, 0, 0, [])
 
@@ -142,11 +151,12 @@ def purge(
         # deleting a child document out from under it would leave a dangling
         # reference. Clearing the pointer is enough — the row itself goes with
         # its parent's cascade.
+        ids = json.dumps(_matching(conn, where, params))
         conn.execute(
-            f"UPDATE attachments SET extracted_doc_id = NULL WHERE extracted_doc_id IN"
-            f" (SELECT d.id FROM docs d WHERE {where})",
-            params,
+            "UPDATE attachments SET extracted_doc_id = NULL WHERE extracted_doc_id IN"
+            " (SELECT value FROM json_each(?))",
+            (ids,),
         )
-        conn.execute(f"DELETE FROM docs WHERE id IN (SELECT d.id FROM docs d WHERE {where})", params)
+        conn.execute("DELETE FROM docs WHERE id IN (SELECT value FROM json_each(?))", (ids,))
 
     return before
