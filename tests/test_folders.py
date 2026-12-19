@@ -231,3 +231,26 @@ def test_a_passing_mention_is_not_what_a_document_is_about() -> None:
     from muster.placing import content_terms
 
     assert "tangent" not in content_terms("A lease about a lease. Also a tangent.")
+
+
+def test_the_nearest_folder_is_not_suggested_when_it_is_not_near(
+    course_tree, monkeypatch
+) -> None:
+    """"passport" used to offer Movies: something is always nearest."""
+    from muster import folders
+
+    everything = [
+        (row[0], folders.Folder(path=row[1], name=row[2], depth=row[3], mtime=None))
+        for row in course_tree.execute("SELECT id, path, name, depth FROM folders")
+    ]
+    monkeypatch.setattr(folders, "_meaning_arm", lambda *a, **k: everything)
+
+    assert suggest(course_tree, "passport", model_id="m") == []
+    # Still what knows a sample test is a sample exam: half the words are there.
+    assert "Sample Exams" in [f.name for f in suggest(course_tree, "sample test", model_id="m")]
+
+
+def test_the_inside_of_an_app_is_not_a_place(tmp_path) -> None:
+    (tmp_path / "Zoom.app" / "Contents" / "Frameworks").mkdir(parents=True)
+    (tmp_path / "Zoom notes").mkdir()
+    assert [s.folder.name for s in scan((str(tmp_path),), set())] == ["Zoom notes"]
