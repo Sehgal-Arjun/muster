@@ -355,6 +355,37 @@ def _process_view(cfg: Config, conn: sqlite3.Connection, process, *,
     return payload
 
 
+_waking = threading.Lock()
+
+
+def _wake(cfg: Config) -> None:
+    """Bring the model and the vectors back into memory, once at a time.
+
+    macOS takes memory from a process nobody has used for a while. Two gigabytes
+    of model and the vectors then come back from disk during the next search,
+    with somebody watching. One throwaway search touches everything a real one
+    does, so it is the whole implementation.
+    """
+    if not _waking.acquire(blocking=False):
+        return
+
+    def run() -> None:
+        conn = None
+        try:
+            from muster.search import vector_search
+
+            conn = db.connect(cfg.db_path)
+            vector_search(conn, "warm", limit=1)
+        except Exception as exc:  # noqa: BLE001 — being slow later is the worst case
+            log.debug("wake stopped: %s", exc)
+        finally:
+            if conn is not None:
+                conn.close()
+            _waking.release()
+
+    threading.Thread(target=run, daemon=True, name="wake").start()
+
+
 _warming = threading.Event()
 
 
@@ -679,6 +710,12 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             "empty_reason": None if hits else _why_empty(conn, q, mode, params),
             "took_ms": round((time.perf_counter() - started) * 1000, 1),
         }
+
+    @app.post("/wake")
+    def wake(_db: None = Depends(require_db)) -> dict:
+        """The panel is open: get ready to be asked something. Returns at once."""
+        _wake(cfg)
+        return {"waking": True}
 
     @app.get("/priorities")
     def priorities_list(_db: None = Depends(require_db)) -> dict:
