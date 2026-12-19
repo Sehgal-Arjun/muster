@@ -1124,3 +1124,24 @@ def test_a_folder_can_be_put_first_and_back(client) -> None:
         "paths": []
     }
     assert client.post("/priorities", json={"path": "Common"}).status_code == 400
+
+
+def test_waking_returns_before_the_work_is_done(client, monkeypatch) -> None:
+    """The panel calls it on opening, and must not wait on two gigabytes of model."""
+    import threading
+
+    started, release, calls = threading.Event(), threading.Event(), []
+
+    def slow(*_a, **_k):
+        calls.append(1)
+        started.set()
+        release.wait(5)
+        return []
+
+    monkeypatch.setattr("muster.search.vector_search", slow)
+    assert client.post("/wake").json() == {"waking": True}
+    assert started.wait(5)
+    # A second summon while the first is still at it does not double the work.
+    assert client.post("/wake").status_code == 200
+    release.set()
+    assert calls == [1]

@@ -47,6 +47,11 @@ const MODES: Mode[] = ["hybrid", "keyword", "vector"];
 const LIST_LIMIT = 25;
 const DEBOUNCE_MS = 120;
 /**
+ * How long the full search may take before word matches are shown in its place.
+ * Long enough that a warm search, about 200 ms, never draws the list twice.
+ */
+const PATIENCE_MS = 350;
+/**
  * The panel opens far more often than mail arrives, so asking on every summon
  * would spend a network round trip to learn nothing. Fifteen minutes is the
  * scheduled interval; two is short enough that a summon after a quiet spell
@@ -112,6 +117,20 @@ function restoreQuery(): string {
     // Nothing saved, or saved by an older version. Not worth reporting.
     return "";
   }
+}
+
+/** Results in the order asked for. */
+function ordered(results: Hit[], sort: Sort): Hit[] {
+  if (sort === "rank") return results;
+  // Stable: equal dates keep the ranker's order, so the better match of two
+  // things sent the same day is still the higher one. Undated last — a
+  // document with no date is not new, it is unknown.
+  return [...results].sort((a, b) => {
+    if (!a.date && !b.date) return a.rank - b.rank;
+    if (!a.date) return 1;
+    if (!b.date) return -1;
+    return a.date === b.date ? a.rank - b.rank : a.date < b.date ? 1 : -1;
+  });
 }
 
 export default function App() {
@@ -284,19 +303,10 @@ export default function App() {
   // the query the user is actually looking at.
   const latest = useRef(0);
 
-  const hits = useMemo(() => {
-    const results = response?.results ?? [];
-    if (sort === "rank") return results;
-    // Stable: equal dates keep the ranker's order, so the better match of two
-    // things sent the same day is still the higher one. Undated last — a
-    // document with no date is not new, it is unknown.
-    return [...results].sort((a, b) => {
-      if (!a.date && !b.date) return a.rank - b.rank;
-      if (!a.date) return 1;
-      if (!b.date) return -1;
-      return a.date === b.date ? a.rank - b.rank : a.date < b.date ? 1 : -1;
-    });
-  }, [response, sort]);
+  const hits = useMemo(() => ordered(response?.results ?? [], sort), [response, sort]);
+  /** What is on screen, for an answer that arrives later to fit itself around. */
+  const shown = useRef({ hits, selected, sort });
+  shown.current = { hits, selected, sort };
   const reading = stack.length > 0;
   /**
    * The document the list is pointing at, for the row highlight in split mode:
@@ -414,6 +424,7 @@ export default function App() {
       setGatherSlug(null);
       setPicking(false);
       void refresh();
+      void api.wake().catch(() => {});
       // Checked on the way in, so the first keystroke does not have to pay for
       // discovering the server is absent.
       void api.status().catch(() => reviveServer());
@@ -426,6 +437,7 @@ export default function App() {
     );
     // The first summon is the mount, which fires no event.
     void refresh();
+    if (!USE_MOCK) void api.wake().catch(() => {});
     return () => {
       window.removeEventListener("focus", focus);
       void unlisten.then((stop) => stop());
@@ -498,15 +510,43 @@ export default function App() {
     const ticket = ++latest.current;
     const timer = setTimeout(async () => {
       setSearching(true);
+      // Words are found in milliseconds whatever state the server is in; meaning
+      // needs a model that may have to come back from disk. So if the whole
+      // answer is slow, the words stand in until it lands. An empty word search
+      // is not shown: nothing is known to be missing yet.
+      let settled = false;
+      let wordsShown = false;
+      let early: ReturnType<typeof setTimeout> | undefined;
+      if (!USE_MOCK && mode === "hybrid" && !override) {
+        early = setTimeout(async () => {
+          try {
+            const words = await api.search({ q, mode: "keyword", limit: LIST_LIMIT });
+            if (settled || ticket !== latest.current || !words.results.length) return;
+            wordsShown = true;
+            setResponse(words);
+            setError(null);
+            setSelected(0);
+          } catch {
+            // The full search is still running, and reports its own failures.
+          }
+        }, PATIENCE_MS);
+      }
       try {
         const body = USE_MOCK
           ? mockSearchFor(q)
           : await api.search({ q, mode, limit: LIST_LIMIT, ...(override ?? {}) });
+        settled = true;
         if (ticket !== latest.current) return;
+        // Someone already part-way down the word matches stays on their row.
+        const { hits: before, selected: at, sort: by } = shown.current;
+        const held = wordsShown && at > 0 ? before[at]?.doc_id : undefined;
         setResponse(body);
         setError(null);
-        setSelected(0);
+        setSelected(
+          Math.max(0, ordered(body.results, by).findIndex((h) => h.doc_id === held)),
+        );
       } catch (cause) {
+        settled = true;
         if (ticket !== latest.current) return;
         // The server being down is recoverable: start it and ask once more
         // before reporting anything.
@@ -534,6 +574,7 @@ export default function App() {
         setResponse(null);
         setError(cause instanceof ApiError ? cause.message : String(cause));
       } finally {
+        clearTimeout(early);
         if (ticket === latest.current) setSearching(false);
       }
     }, DEBOUNCE_MS);
