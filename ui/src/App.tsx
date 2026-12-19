@@ -1240,6 +1240,9 @@ export default function App() {
 
   const placePane = dropped.length ? (
     <PlaceView
+      // One screen per file. Reused, it still thought it was moving the last one
+      // and would not move this one at all.
+      key={dropped[0]}
       path={dropped[0]!}
       onDone={(result) => {
         setPlaced(result);
