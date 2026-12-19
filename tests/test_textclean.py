@@ -216,3 +216,23 @@ def test_table_layout_text_is_extracted() -> None:
     """Bank and receipt email is almost entirely nested tables."""
     html = "<table><tr><td><table><tr><td>Balance below $100</td></tr></table></td></tr></table>"
     assert "Balance below $100" in html_to_text(html)
+
+
+def test_words_stay_in_the_order_they_were_written() -> None:
+    """Text after an element used to be emitted before what was inside it."""
+    html = "<p>Total <span>EUR <b>120</b></span> due Friday</p>"
+    assert html_to_text(html).split() == ["Total", "EUR", "120", "due", "Friday"]
+
+
+def test_the_rest_of_the_sentence_survives_an_office_tag() -> None:
+    html = "<p>Meet in <st1:City>London</st1:City> on Tuesday <o:p></o:p>at noon.</p>"
+    assert html_to_text(html).split() == "Meet in London on Tuesday at noon.".split()
+
+
+def test_office_layout_numbers_stay_out() -> None:
+    html = "<div>Before <o:PixelsPerInch>96</o:PixelsPerInch>after</div><p>end</p>"
+    assert html_to_text(html).split() == ["Before", "after", "end"]
+
+
+def test_very_deep_markup_does_not_overflow() -> None:
+    assert "bottom" in html_to_text("<div>" * 200 + "bottom" + "</div>" * 200)
