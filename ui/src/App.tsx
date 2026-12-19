@@ -77,20 +77,25 @@ const LAST_SEARCH = "muster.lastSearch";
  * re-orders those same matches by date, which is what reading a queue of mail
  * wants: what arrived most recently, first.
  *
+ * "rank" is the default. Newest-first used to be, and it undid the ranking on
+ * every search: the passport came back below anything recent that mentioned one.
+ * The key is new because the old one was written on every launch, so a stored
+ * "newest" there says nothing about whether anybody chose it.
+ *
  * Worth being exact about, because the two are easy to confuse: this reorders
  * what matched. It does not change what matched. The tenth-best match by
  * relevance can be top of the list if it is the most recent, but an eleventh
  * that never came back is still not there.
  */
-const SORT_KEY = "muster.sort";
+const SORT_KEY = "muster.order";
 
 type Sort = "rank" | "newest";
 
 function storedSort(): Sort {
   try {
-    return localStorage.getItem(SORT_KEY) === "rank" ? "rank" : "newest";
+    return localStorage.getItem(SORT_KEY) === "newest" ? "newest" : "rank";
   } catch {
-    return "newest";
+    return "rank";
   }
 }
 
@@ -136,6 +141,8 @@ export default function App() {
   // a search should never wait on it.
   const [blobDir, setBlobDir] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
+  /** Bumped to ask the same question again, when its answer has changed. */
+  const [searchAgain, setSearchAgain] = useState(0);
   /**
    * False for the few seconds after the server restarts, while bge-m3 loads.
    * The first search then takes ~25s, and without saying so the panel draws an
@@ -531,7 +538,7 @@ export default function App() {
       }
     }, DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [query, mode, override, reviveServer]);
+  }, [query, mode, override, searchAgain, reviveServer]);
 
   useEffect(() => {
     const q = query.trim();
@@ -815,6 +822,18 @@ export default function App() {
     [blobDir, hide, locate, open],
   );
 
+  /** Put a folder or a file first in every later search, or stop. */
+  const prioritise = useCallback(async (path: string, on: boolean) => {
+    const name = path.split("/").pop();
+    try {
+      if (!USE_MOCK) await api.prioritise(path, on);
+      setFlash(on ? `${name} now comes first` : `${name} is ordinary again`);
+      setSearchAgain((n) => n + 1);
+    } catch (cause) {
+      setFlash(`Could not change that: ${cause}`);
+    }
+  }, []);
+
   const actions: Action[] = useMemo(() => {
     if (!current) return [];
     const list: Action[] = [
@@ -837,6 +856,25 @@ export default function App() {
           ),
       },
     ];
+    if (current.priority) {
+      const covered = current.priority;
+      list.push({
+        id: "ordinary",
+        label: `Stop putting “${covered.split("/").pop()}” first`,
+        run: () => prioritise(covered, false),
+      });
+    } else if (current.path) {
+      const path = current.path;
+      const folder = path.slice(0, path.lastIndexOf("/"));
+      list.push(
+        {
+          id: "first-folder",
+          label: `Always put “${folder.split("/").pop()}” first`,
+          run: () => prioritise(folder, true),
+        },
+        { id: "first-file", label: "Always put this file first", run: () => prioritise(path, true) },
+      );
+    }
     // Only offered when there is more than one copy — otherwise it is a lie.
     if (current.sources.length > 1) {
       list.push({
@@ -849,7 +887,7 @@ export default function App() {
       });
     }
     return list;
-  }, [current, open, reveal, read]);
+  }, [current, open, prioritise, reveal, read]);
 
   const settleReading = (item: { slug: string; what: string }) => {
     void api

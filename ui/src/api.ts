@@ -41,6 +41,10 @@ export interface Hit {
   category: string | null;
   attachment_count: number;
   content_hash: string | null;
+  /** Where it is on disk. Null for mail. */
+  path: string | null;
+  /** The folder or file the owner has put first that covers this, if any. */
+  priority: string | null;
   /** True when /thumb will return an image. Saves a request per row. */
   preview: boolean;
   /** Copies in *this result list*, best first. Renders as (xN). */
@@ -431,6 +435,10 @@ async function get<T>(path: string, params?: Record<string, unknown>): Promise<T
 }
 
 export const api = {
+  /** Put a folder or file first whenever it matches, or stop. */
+  prioritise: (path: string, on: boolean) =>
+    postJson<{ paths: string[] }>("/priorities", { path, on }),
+
   search: (params: {
     q: string;
     mode?: Mode;

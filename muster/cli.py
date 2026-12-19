@@ -1354,6 +1354,40 @@ def search(
 
 
 @app.command()
+def prioritize(
+    path: Annotated[
+        str | None, typer.Argument(help="A folder or file. Omit to list them.")
+    ] = None,
+    remove: Annotated[
+        bool, typer.Option("--remove", help="Stop putting this path first.")
+    ] = False,
+) -> None:
+    """Put a folder's files first whenever they match a search."""
+    from muster import priorities
+
+    cfg = load_config()
+    _require_db(cfg)
+    conn = db.connect(cfg.db_path)
+    try:
+        if path:
+            full = priorities.normalise(path)
+            if remove:
+                done = priorities.remove(conn, full)
+                typer.echo(f"{full} " + ("is ordinary again" if done else "was not prioritised"))
+                return
+            if not Path(full).exists():
+                typer.echo(f"no such path: {full}", err=True)
+                raise typer.Exit(1)
+            priorities.add(conn, full)
+            typer.echo(f"{full} comes first")
+            return
+        for known in priorities.all_paths(conn) or ["nothing is prioritised"]:
+            typer.echo(known)
+    finally:
+        conn.close()
+
+
+@app.command()
 def purge(
     source: Annotated[
         str | None, typer.Option("--source", help="Purge everything from this source.")

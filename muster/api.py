@@ -448,7 +448,10 @@ def _sender(name: str | None, address: str | None) -> dict[str, str | None] | No
     return {"name": name, "address": address}
 
 
-def _hit_json(hit: Hit, rank: int, mode: str, best: float, extra: sqlite3.Row | None) -> dict:
+def _hit_json(
+    hit: Hit, rank: int, mode: str, best: float, extra: sqlite3.Row | None,
+    path: str | None = None, priority: str | None = None,
+) -> dict:
     mime = extra["mime"] if extra else None
     return {
         "rank": rank,
@@ -466,6 +469,10 @@ def _hit_json(hit: Hit, rank: int, mode: str, best: float, extra: sqlite3.Row | 
         "category": extra["category"] if extra else None,
         "attachment_count": extra["attachment_count"] if extra else 0,
         "content_hash": hit.content_hash,
+        # Where it is on disk, and the prioritised path that covers it. Null for
+        # mail, and for anything nobody has put first.
+        "path": path,
+        "priority": priority,
         # Whether /thumb will produce something. Computed here so the list does
         # not fire a request per row to discover that most have no preview.
         "preview": _has_preview(extra["mime"] if extra else None),
@@ -613,6 +620,8 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         all_categories: bool = False,
         _db: None = Depends(require_db),
     ) -> dict:
+        from muster import priorities
+
         conn = _connection(cfg)
         started = time.perf_counter()
         excluded = frozenset() if all_categories else DEFAULT_EXCLUDED
@@ -633,7 +642,10 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 raise ApiError(503, "unavailable", message) from exc
             raise ApiError(400, "bad_request", message) from exc
 
-        extras = _doc_extras(conn, [h.doc_id for h in hits])
+        ids = [h.doc_id for h in hits]
+        extras = _doc_extras(conn, ids)
+        paths = priorities.file_paths(conn, ids)
+        first = priorities.all_paths(conn)
         best = hits[0].score if hits else 0.0
         searched, span = extract_temporal(q)
 
@@ -657,12 +669,35 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 },
             },
             "results": [
-                _hit_json(hit, rank, mode, best, extras.get(hit.doc_id))
+                _hit_json(
+                    hit, rank, mode, best, extras.get(hit.doc_id),
+                    paths.get(hit.doc_id),
+                    priorities.covering(paths.get(hit.doc_id), first),
+                )
                 for rank, hit in enumerate(hits, start=1)
             ],
             "empty_reason": None if hits else _why_empty(conn, q, mode, params),
             "took_ms": round((time.perf_counter() - started) * 1000, 1),
         }
+
+    @app.get("/priorities")
+    def priorities_list(_db: None = Depends(require_db)) -> dict:
+        """Folders and files whose contents come first when they match."""
+        from muster import priorities
+
+        return {"paths": priorities.all_paths(_connection(cfg))}
+
+    @app.post("/priorities")
+    def priorities_set(body: dict = Body(...), _db: None = Depends(require_db)) -> dict:
+        """Put a path first, or with ``on: false`` stop putting it first."""
+        from muster import priorities
+
+        path = (body.get("path") or "").strip()
+        if not path.startswith(("/", "~")):
+            raise ApiError(400, "bad_request", "path must be absolute")
+        conn = _connection(cfg)
+        (priorities.add if body.get("on", True) else priorities.remove)(conn, path)
+        return {"paths": priorities.all_paths(conn)}
 
     # --- processes ---------------------------------------------------------
     #
