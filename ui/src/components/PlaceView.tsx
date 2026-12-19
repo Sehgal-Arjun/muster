@@ -113,6 +113,10 @@ export function PlaceView({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      // Enter here moves a file. It must never be an Enter meant for the search
+      // box, which is still on screen and still takes typing.
+      if (event.isComposing) return;
+      if ((event.target as HTMLElement | null)?.classList?.contains("query")) return;
       if (event.key === "ArrowDown") {
         event.preventDefault();
         event.stopPropagation();
@@ -212,7 +216,7 @@ export function PlaceView({
               setSelected(0);
             }}
             spellCheck={false}
-            autoFocus={proposal.candidates.length === 0}
+            autoFocus
           />
 
           <div className="home-hint dim">
@@ -244,7 +248,7 @@ export function Placed({
 }: {
   name: string;
   to: string;
-  onUndo: (() => Promise<void>) | null;
+  onUndo: (() => void) | null;
   onClose: () => void;
 }) {
   const folder = to.slice(0, to.lastIndexOf("/")) || to;
@@ -257,7 +261,7 @@ export function Placed({
         <div className="dim placed-where">moved to {home}</div>
       </div>
       {onUndo && (
-        <button className="placed-undo" onClick={() => void onUndo()}>
+        <button className="placed-undo" onClick={onUndo}>
           undo <span className="dim">⌘Z</span>
         </button>
       )}

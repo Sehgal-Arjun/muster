@@ -242,8 +242,14 @@ export const mockStatus: StatusResponse = {
 export function mockSearchFor(q: string): SearchResponse {
   const query = q.trim().toLowerCase();
   if (!query) return { ...mockNoMatches, empty_reason: { ...mockNoMatches.empty_reason!, code: "empty_query", message: "The query has no searchable terms." } };
-  if (query.includes("zzz")) return mockNoMatches;
-  if (query.includes("jacket")) return mockBelowFloor;
-  if (query.includes("payslip")) return mockTemporal;
-  return { ...mockSearch, query: { ...mockSearch.query, raw: q, searched: q } };
+  const fixture = query.includes("zzz")
+    ? mockNoMatches
+    : query.includes("jacket")
+      ? mockBelowFloor
+      : query.includes("payslip")
+        ? mockTemporal
+        : { ...mockSearch, query: { ...mockSearch.query, searched: q } };
+  // The server echoes what was asked, and the panel uses that to tell an answer
+  // to this query from an answer to the last one.
+  return { ...fixture, query: { ...fixture.query, raw: q } };
 }

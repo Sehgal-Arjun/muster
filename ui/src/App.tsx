@@ -94,6 +94,11 @@ function storedSort(): Sort {
   }
 }
 
+/** Whether a keystroke already has somewhere to go as text. */
+function isTextField(target: EventTarget | null): boolean {
+  return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
+}
+
 function restoreQuery(): string {
   try {
     const saved = JSON.parse(localStorage.getItem(LAST_SEARCH) ?? "");
@@ -118,7 +123,8 @@ export default function App() {
    * four things at once is one gesture and four decisions.
    */
   const [dropped, setDropped] = useState<string[]>([]);
-  const [placeFlash, setPlaceFlash] = useState<string | null>(null);
+  /** One line about something that just happened, or did not. */
+  const [flash, setFlash] = useState<string | null>(null);
   /** Something is being dragged over the panel right now. */
   const [dragging, setDragging] = useState(false);
   /** The move just made, shown as a result rather than a disappearing toast. */
@@ -295,9 +301,8 @@ export default function App() {
     return null;
   })();
   const gathering = gatherSlug !== null || picking;
+  const split = layout === "split";
   const current: Hit | null = hits[selected] ?? null;
-
-  useEffect(() => inputRef.current?.focus(), []);
 
   // Dropped files arrive from the window rather than the DOM: Tauri's own
   // drag-drop handling swallows the HTML events.
@@ -329,10 +334,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!placeFlash) return;
-    const timer = setTimeout(() => setPlaceFlash(null), 4000);
+    if (!flash) return;
+    const timer = setTimeout(() => setFlash(null), 4000);
     return () => clearTimeout(timer);
-  }, [placeFlash]);
+  }, [flash]);
 
   // The window has to change shape, not just the stylesheet: a message at 720
   // points is a column of six words.
@@ -373,7 +378,11 @@ export default function App() {
     const focus = () => {
       // A frame late, because the field cannot be made first responder until
       // the panel it lives in has actually become key.
-      requestAnimationFrame(() => inputRef.current?.focus());
+      // Not out of another field, though: the panel also regains focus when a
+      // file is dropped on it, and that screen has a box of its own.
+      requestAnimationFrame(() => {
+        if (!isTextField(document.activeElement)) inputRef.current?.focus();
+      });
     };
     const summoned = () => {
       // The last search is still there. Closing the panel to go and read
@@ -392,9 +401,8 @@ export default function App() {
       // later search quietly worse with a word in the footer as the only clue.
       // Carrying that across summons is the bug, not the feature.
       setMode("hybrid");
-      // Whatever was open is closed; the query is not. A document or a gather
-      // view left open makes the field read-only, so a summon that kept them
-      // drew a panel you could not type into until ⌘H took you home first.
+      // Whatever was open is closed; the query is not. A summon starts at the
+      // results, whichever screen the last one ended on.
       setStack([]);
       setGatherSlug(null);
       setPicking(false);
@@ -497,6 +505,7 @@ export default function App() {
         // before reporting anything.
         if (cause instanceof ApiError && cause.code === "unreachable") {
           if (await reviveServer()) {
+            if (ticket !== latest.current) return;
             try {
               const body = await api.search({
                 q, mode, limit: LIST_LIMIT, ...(override ?? {}),
@@ -507,11 +516,14 @@ export default function App() {
               setSelected(0);
               return;
             } catch (second) {
+              if (ticket !== latest.current) return;
+              setResponse(null);
               setError(second instanceof ApiError ? second.message : String(second));
               return;
             }
           }
         }
+        if (ticket !== latest.current) return;
         setResponse(null);
         setError(cause instanceof ApiError ? cause.message : String(cause));
       } finally {
@@ -527,14 +539,19 @@ export default function App() {
       setFolder(null);
       return;
     }
+    let live = true;
     const timer = setTimeout(() => {
       api
         .folders(q)
-        .then((body) => setFolder(body.folders[0] ?? null))
+        .then((body) => live && setFolder(body.folders[0] ?? null))
         // A missing suggestion is not worth an error: the results are the point.
-        .catch(() => setFolder(null));
+        .catch(() => live && setFolder(null));
     }, DEBOUNCE_MS);
-    return () => clearTimeout(timer);
+    return () => {
+      // An answer about the last query is not an answer about this one.
+      live = false;
+      clearTimeout(timer);
+    };
   }, [query]);
 
   // A new query invalidates a "show weak matches" override.
@@ -564,7 +581,7 @@ export default function App() {
     } catch (cause) {
       // Swallowing this leaves a panel on screen that will not close and no
       // clue why. It is the one error the user cannot work around.
-      setError(`Could not close the panel: ${cause}`);
+      setFlash(`Could not close the panel: ${cause}`);
     }
   }, []);
 
@@ -579,31 +596,83 @@ export default function App() {
       await openPath(folder.path);
       await hide();
     } catch (cause) {
-      setError(`Could not open ${folder.display}: ${cause}`);
+      setFlash(`Could not open ${folder.display}: ${cause}`);
     }
   }, [folder, hide]);
 
-  /** Read a document inside the panel. */
   /**
    * In split mode the selection *is* the preview.
    *
    * The list is a reading queue there, and needing to press enter on each one
    * turns walking a queue into a series of decisions. Debounced, so holding the
    * down arrow does not fetch every row it passes through.
+   *
+   * Only while the list is what is on the left. Beside a process it used to
+   * replace the item just opened with whichever result was selected behind it.
    */
   useEffect(() => {
-    if (layout !== "split") return;
+    if (!split || gathering) return;
     const hit = hits[selected];
-    if (!hit || stack.length > 1 || activeDocId === hit.doc_id) return;
+    if (!hit) {
+      // The document on the right belonged to results that are gone.
+      setStack((open) => (open.length ? [] : open));
+      return;
+    }
+    if (stack.length > 1 || activeDocId === hit.doc_id) return;
     const timer = setTimeout(() => setStack([{ kind: "doc", id: hit.doc_id }]), 140);
     return () => clearTimeout(timer);
-  }, [layout, hits, selected, stack.length, activeDocId]);
+  }, [split, gathering, hits, selected, stack.length, activeDocId]);
 
+  /** Read a document inside the panel. */
   const read = useCallback((hit: Hit | null) => {
     if (!hit) return;
     listScroll.current = resultsRef.current?.scrollTop ?? 0;
+    // Nothing left selected in the query, so ⌘C means the document.
+    const end = inputRef.current?.value.length ?? 0;
+    inputRef.current?.setSelectionRange(end, end);
+    setReadingItem(null);
     setStack([{ kind: "doc", id: hit.doc_id }]);
   }, []);
+
+  /**
+   * Enter, pressed before the answer to what was typed has arrived.
+   *
+   * The list still shows the previous query's results for that moment, and
+   * opening the top one of those is opening the wrong document. Remembered, and
+   * honoured when the right ones land.
+   */
+  const openFirst = useRef(false);
+  const stale = !!query.trim() && response?.query.raw !== query.trim();
+  useEffect(() => {
+    if (!openFirst.current || stale) return;
+    openFirst.current = false;
+    read(hits[0] ?? null);
+  }, [hits, stale, read]);
+
+  /**
+   * Typing in the search box is always a search.
+   *
+   * The field used to turn read-only whenever anything was open, so that a
+   * document could have j and k for itself. In the two-pane layout something is
+   * open after every search, which meant you could type one query and never
+   * change it. The box now takes whatever is typed, whatever is on screen, and
+   * what was covering the results gets out of their way.
+   */
+  const type = useCallback(
+    (text: string) => {
+      openFirst.current = false;
+      setQuery(text);
+      setGatherSlug(null);
+      setReadingItem(null);
+      if (split) {
+        setStack((open) => open.slice(0, 1));
+      } else {
+        setStack([]);
+        setDropped([]); // Nothing has been moved; the file is where it was.
+      }
+    },
+    [split],
+  );
 
   /*
    * ⌘\ and ⌘H are bound at the document only, never here as well.
@@ -636,19 +705,30 @@ export default function App() {
   }, []);
 
   /**
-   * The query field gives up focus while a document is open.
+   * The query field has focus unless another field needs it.
    *
-   * It stays on screen as context, but if it kept focus then j, k and c would
-   * be typed into it as well as acted on — the reader would scroll and edit
-   * their query at the same time.
+   * Every change of screen hands it back, including the ones that close
+   * something: the ⌘K sheet took focus for its filter and returned it to
+   * nobody, so the next thing typed went nowhere.
    */
   useEffect(() => {
-    // Not in split mode: there the document sits beside the list rather than in
-    // front of it, and taking focus away would stop the reader typing a new
-    // query without first dismissing what they are reading.
-    if (reading && layout !== "split") inputRef.current?.blur();
-    else inputRef.current?.focus();
-  }, [reading, layout]);
+    if (showActions || dropped.length) return;
+    inputRef.current?.focus();
+  }, [stack.length, layout, gatherSlug, picking, dropped.length, showActions, showKeys]);
+
+  /**
+   * A PDF or an email is a separate page inside this one, and once clicked it
+   * keeps every keystroke, Escape included. Take the keyboard back as soon as
+   * the pointer leaves it; while the pointer is there, selecting and copying
+   * inside it still work.
+   */
+  useEffect(() => {
+    const reclaim = () => {
+      if (document.activeElement instanceof HTMLIFrameElement) inputRef.current?.focus();
+    };
+    document.addEventListener("mousemove", reclaim);
+    return () => document.removeEventListener("mousemove", reclaim);
+  }, []);
 
   // Restore the list exactly where it was, once it is on screen again.
   useEffect(() => {
@@ -694,7 +774,7 @@ export default function App() {
         else return;
         await hide();
       } catch (cause) {
-        setError(`Could not open: ${cause}`);
+        setFlash(`Could not open: ${cause}`);
       }
     },
     [hide, locate],
@@ -729,7 +809,7 @@ export default function App() {
         await revealItemInDir(target);
         await hide();
       } catch (cause) {
-        setError(`Could not reveal: ${cause}`);
+        setFlash(`Could not reveal: ${cause}`);
       }
     },
     [blobDir, hide, locate, open],
@@ -771,172 +851,148 @@ export default function App() {
     return list;
   }, [current, open, reveal, read]);
 
+  const settleReading = (item: { slug: string; what: string }) => {
+    void api
+      .dismissItem(item.slug, item.what, { verdict: "done" })
+      .then(() => {
+        setReadingItem(null);
+        setStack([]); // back to the process, where the change shows
+      })
+      .catch(() => setFlash("Could not settle it"));
+  };
+
+  const undoMove = (move: number) => {
+    setPlaced(null);
+    void api
+      .placeUndo(move)
+      .then(() => setFlash("Put back where it was"))
+      .catch(() => setFlash("Could not put it back"));
+  };
+
+  /** Escape backs out of one thing at a time, innermost first. */
+  const escape = () => {
+    if (showKeys) setShowKeys(false);
+    else if (placed) setPlaced(null);
+    // Leaves the file exactly where it was: nothing has been moved yet.
+    else if (dropped.length) setDropped((queue) => queue.slice(1));
+    else if (picking) setPicking(false);
+    // Split mode: the preview follows the selection, so backing out of it would
+    // only re-open it a moment later and Escape would look broken.
+    else if (stack.length > (split && gatherSlug === null ? 1 : 0)) back();
+    else if (gatherSlug !== null) setGatherSlug(null);
+    else void hide();
+  };
+
+  const move = (by: number) => {
+    setSelected((i) => Math.max(0, Math.min(i + by, hits.length - 1)));
+    // In split, moving on from a message also moves on from its attachment.
+    if (split) setStack((open) => open.slice(0, 1));
+  };
+
   /**
-   * Escape lives on the document, not on the container below.
+   * Every key this screen owns. The views own theirs: a document scrolls, a
+   * process settles, the filing screen files.
    *
-   * A React handler on `.app` only sees keys when focus is already somewhere
-   * inside it. If focus is anywhere else the press is simply lost, which is
-   * exactly the "escape does nothing" the panel shipped with. Escape always
-   * closes — clearing the text on the first press and closing on the second
-   * reads as a dead key to anyone who meant to dismiss it.
+   * No key here, or in any view, is a bare letter. Letters are typing.
    */
-  useEffect(() => {
-    const onEscape = (event: KeyboardEvent) => {
-      if (
-        (event.metaKey || event.ctrlKey)
-        && event.key.toLowerCase() === "d"
-        && readingItem
-        && stack.length > 0
-      ) {
-        // Reading the document an item came from, in the layout where the list
-        // is not on screen. Settling it here means the same thing it means there.
-        event.preventDefault();
-        const settling = readingItem;
-        void api
-          .dismissItem(settling.slug, settling.what, { verdict: "done" })
-          .then(() => {
-            setReadingItem(null);
-            setStack([]);      // back to the process, where the change shows
-          })
-          .catch(() => undefined);
-        return;
-      }
-      if (
-        (event.metaKey || event.ctrlKey) && event.shiftKey
-        && event.key.toLowerCase() === "p"
-      ) {
-        event.preventDefault();
-        setPinned((on) => !on);
-        return;
-      }
-      if ((event.metaKey || event.ctrlKey) && event.key === "/") {
-        event.preventDefault();
-        setShowKeys((open) => !open);
-        return;
-      }
-      if ((event.metaKey || event.ctrlKey) && event.key === "\\") {
-        event.preventDefault();
-        setLayout((current) => (current === "split" ? "stack" : "split"));
-        return;
-      }
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "h") {
-        // Bound at the document too: the reader and the picker both stop the
-        // container handler, and "go back to the start" should work anywhere.
-        event.preventDefault();
-        goHome();
-        return;
-      }
-      if (
-        (event.metaKey || event.ctrlKey)
-        && event.key.toLowerCase() === "z"
-        && placed?.move != null
-      ) {
-        // Muster performed the move, so Muster can take it back.
-        event.preventDefault();
-        const move = placed.move;
-        setPlaced(null);
-        void api
-          .placeUndo(move)
-          .then(() => setPlaceFlash("Put back where it was"))
-          .catch(() => setPlaceFlash("Could not put it back"));
-        return;
-      }
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      // The key list is reference material laid over whatever you were doing;
-      // escape should put it away and leave that untouched.
-      if (showKeys) {
-        setShowKeys(false);
-        return;
-      }
-      if (placed) {
-        setPlaced(null);
-        return;
-      }
-      if (dropped.length) {
-        // Leaves the file exactly where it was: nothing has been moved yet.
-        setDropped((queue) => queue.slice(1));
-        return;
-      }
-      // The actions palette owns Escape while it is open: it should close on
-      // its own without taking the panel with it.
-      if (showActions) return;
-      // Reading something? Escape is "back", not "close". Only a reader who is
-      // already looking at the results means dismiss.
-      if (picking) {
-        setPicking(false);
-        return;
-      }
-      // Split mode: the preview follows the selection, so backing out of it
-      // would only re-open it a moment later and Escape would look broken.
-      // Escape there means what it means in the list — the level above, or out.
-      if (stack.length > (layout === "split" ? 1 : 0)) {
-        back();
-        return;
-      }
-      if (gatherSlug !== null) {
-        setGatherSlug(null);
-        return;
-      }
-      void hide();
-    };
-    document.addEventListener("keydown", onEscape);
-    return () => document.removeEventListener("keydown", onEscape);
-  }, [showActions, hide, stack.length, back, gatherSlug, picking, goHome, layout, readingItem, showKeys, dropped.length, placed]);
-
-  function onKeyDown(event: React.KeyboardEvent) {
+  const onKey = (event: KeyboardEvent) => {
+    // Enter while choosing a character is the input method's, not ours.
+    if (event.isComposing) return;
+    // The sheet has its own field, list and Escape.
     if (showActions) return;
-    // The document view binds its own keys — j/k, enter into an attachment,
-    // copy — and they mean different things there than they do over a list.
-    if (stack.length) return;
-    // Gather mode is not a list of hits. Leaving list navigation live behind it
-    // meant Enter opened whichever search result happened to be selected,
-    // which is not the thing on screen.
-    if (picking) return;
-    if (gatherSlug !== null && event.key !== "Tab") return;
-    const meta = event.metaKey || event.ctrlKey;
 
-    if (event.key === "ArrowDown") {
+    const key = event.key.toLowerCase();
+    const meta = event.metaKey || event.ctrlKey;
+    const does = (act: () => void) => {
       event.preventDefault();
-      setSelected((i) => Math.min(i + 1, hits.length - 1));
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      setSelected((i) => Math.max(i - 1, 0));
-    } else if (event.key === "Enter") {
-      event.preventDefault();
-      // Enter reads it here. Leaving the panel to open Gmail or Preview is the
-      // failure this view exists to remove; ⌘↵ still reveals the original.
-      void (meta ? reveal(current) : read(current));
-    } else if (meta && event.key.toLowerCase() === "s") {
-      event.preventDefault();
-      setSort((current) => (current === "newest" ? "rank" : "newest"));
-    } else if (meta && event.key.toLowerCase() === "p") {
-      event.preventDefault();
-      setPicking(true);
-    } else if (event.key === "Tab") {
+      act();
+    };
+
+    if (key === "escape") return does(escape);
+
+    if (meta) {
+      // Anywhere.
+      if (event.shiftKey && key === "p") return does(() => setPinned((on) => !on));
+      if (event.shiftKey && key === "f") return does(() => void openFolder());
+      if (key === "/") return does(() => setShowKeys((open) => !open));
+      if (key === "\\") return does(() => setLayout(split ? "stack" : "split"));
+      if (key === "h") return does(goHome);
+      if (key === "p") {
+        return does(() => {
+          setStack([]);
+          setPicking(true);
+        });
+      }
+      if (key === "z" && placed?.move != null) return does(() => undoMove(placed.move!));
+      // The process view settles its own items while it is on screen. In one
+      // column the document has replaced it, so the key is answered here.
+      if (key === "d" && readingItem && reading && !split) {
+        return does(() => settleReading(readingItem));
+      }
+    }
+
+    // Typing with the focus lost somewhere, after a click on a document say,
+    // is still typing. Moving focus now is enough for this very keystroke to
+    // land in the field.
+    const input = inputRef.current;
+    if (meta && key === "a" && (event.target === input || !isTextField(event.target))) {
+      return does(() => {
+        input?.focus();
+        input?.select();
+      });
+    }
+    if (!isTextField(event.target)) {
+      const types = !event.altKey && !meta && event.key.length === 1 && event.key !== " ";
+      if (types || key === "backspace" || (meta && key === "v")) input?.focus();
+    }
+
+    // The rest is about the list, so only while the list is there to act on.
+    if (dropped.length || picking) return;
+    if (key === "tab") {
       // Promote the query from "find me the thing" to "what is the state of the
       // thing". Tab because it reads as going deeper into what is already there.
-      event.preventDefault();
-      if (query.trim()) setGatherSlug(matchProcess(query) ?? "");
-    } else if (meta && event.shiftKey && event.key.toLowerCase() === "f") {
-      event.preventDefault();
-      void openFolder();
-    } else if (meta && event.key.toLowerCase() === "o") {
-      event.preventDefault();
-      void open(current);
-    } else if (meta && event.key.toLowerCase() === "k") {
-      event.preventDefault();
-      if (current) setShowActions(true);
-    } else if (meta && ["1", "2", "3"].includes(event.key)) {
-      event.preventDefault();
-      setMode(MODES[Number(event.key) - 1]!);
+      return does(() => {
+        if (query.trim() && (split || !reading)) setGatherSlug(matchProcess(query) ?? "");
+      });
     }
-  }
+    if (gatherSlug !== null || (reading && !split)) return;
 
-  const split = layout === "split";
-  // In split mode the list stays put and the document appears beside it, so the
-  // reader is not "in" a document — they are looking at one from the list.
-  const showDocInPane = split && reading;
+    if (key === "arrowdown") return does(() => move(1));
+    if (key === "arrowup") return does(() => move(-1));
+    if (key === "enter" && !meta) {
+      // Enter reads it here. Leaving the panel to open Gmail or Preview is the
+      // failure this view exists to remove; ⌘↵ still reveals the original.
+      return does(() => {
+        if (stale) openFirst.current = true;
+        else read(current);
+      });
+    }
+    if (!meta) return;
+    if (key === "s") return does(() => setSort(sort === "newest" ? "rank" : "newest"));
+    if (key === "k") return does(() => current && setShowActions(true));
+    if (["1", "2", "3"].includes(key)) return does(() => setMode(MODES[Number(key) - 1]!));
+    // With a document open beside the list, these two are the document's.
+    if (reading) return;
+    if (key === "enter") return does(() => void reveal(current));
+    if (key === "o") return does(() => void open(current));
+  };
+
+  /*
+   * One listener, on the document, for the life of the panel.
+   *
+   * A React handler on the container sees only keys pressed while focus is
+   * inside it, so clicking any plain text left the arrows dead. And two
+   * listeners meant two opinions about the same key.
+   */
+  const handler = useRef(onKey);
+  useEffect(() => {
+    handler.current = onKey;
+  });
+  useEffect(() => {
+    const listen = (event: KeyboardEvent) => handler.current(event);
+    document.addEventListener("keydown", listen);
+    return () => document.removeEventListener("keydown", listen);
+  }, []);
 
   const listContent = (
     <>
@@ -947,12 +1003,17 @@ export default function App() {
               key={`${hit.doc_id}-${hit.rank}`}
               hit={hit}
               selected={i === selected}
-              onSelect={() => setSelected(i)}
+              // Not in split, where selecting is opening: the pointer crosses the
+              // list on its way to the document and would change it en route.
+              onSelect={split ? undefined : () => setSelected(i)}
               // Clicking a result reads it, exactly as Enter does. Sending the
               // reader straight out to Preview or Gmail skips the view built for
               // the purpose, and is not what a click means anywhere else in a
               // list.
-              onOpen={() => read(hit)}
+              onOpen={() => {
+                setSelected(i);
+                read(hit);
+              }}
             />
           ))}
         </ul>
@@ -965,7 +1026,7 @@ export default function App() {
       {/* A search in flight is not an empty result list. Drawing one is how a
           slow first query — the model loading after a restart — became
           indistinguishable from a document that was not there. */}
-      {hits.length === 0 && !response && !error && searching && (
+      {hits.length === 0 && !response && !error && !!query.trim() && (
         <div className="empty">
           <div className="empty-headline">Searching…</div>
           {!modelReady && (
@@ -977,17 +1038,17 @@ export default function App() {
         </div>
       )}
 
-      {hits.length === 0 && !response && !error && !searching && (
-        <HomeView onOpenProcess={(slug) => setGatherSlug(slug)} />
+      {hits.length === 0 && !query.trim() && (
+        <HomeView
+          active={dropped.length === 0 && !showKeys}
+          onOpenProcess={(slug) => setGatherSlug(slug)}
+        />
       )}
 
       {error && (
         <div className="empty">
-          <div className="empty-headline">Cannot reach the index</div>
+          <div className="empty-headline">Search did not work</div>
           <div className="empty-detail">{error}</div>
-          <div className="empty-detail dim">
-            Start it with <code>muster serve</code>.
-          </div>
         </div>
       )}
     </>
@@ -1027,9 +1088,7 @@ export default function App() {
       view={stack[stack.length - 1]!}
       query={query}
       blobDir={blobDir}
-      // The list keeps the arrows in split mode, and the query field keeps the
-      // letters. A document that also claimed j and k would scroll while the
-      // reader was typing.
+      // In split mode the list keeps the arrows.
       keys={!split}
       onOpen={(next) => setStack((current) => [...current, next])}
       onExit={back}
@@ -1044,11 +1103,11 @@ export default function App() {
           className="query"
           placeholder="Search everything you have ever received…"
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          readOnly={reading || gathering}
+          onChange={(event) => type(event.target.value)}
           spellCheck={false}
           autoComplete="off"
         />
+      {searching && <span className="syncing" title="searching" />}
       {response?.query.searched !== response?.query.raw && response && (
         <span className="rewritten" title="the date became a filter">
           {response.query.searched}
@@ -1058,9 +1117,22 @@ export default function App() {
   );
 
   const folderHint =
-    folder && !reading && !gathering ? (
+    folder && !gathering && (split || !reading) ? (
       <FolderJump folder={folder} onOpen={() => void openFolder()} />
     ) : null;
+
+  const placePane = dropped.length ? (
+    <PlaceView
+      path={dropped[0]!}
+      onDone={(result) => {
+        setPlaced(result);
+        setDropped((queue) => queue.slice(1));
+      }}
+      onCancel={() => setDropped((queue) => queue.slice(1))}
+    />
+  ) : null;
+
+  const sidePane = picking ? picker : gatherSlug !== null ? gatherPane : listContent;
 
   const footer = (
     <Footer
@@ -1078,110 +1150,35 @@ export default function App() {
     />
   );
 
-  if (split) {
-    return (
-      <div className="app app-split" onKeyDown={onKeyDown}>
+  return (
+    <div className={split ? "app app-split" : "app"}>
+      {split ? (
         <div className="split-body">
           <aside className="pane-side">
             {searchBox}
-            {folder && !gathering && (
-              <FolderJump folder={folder} onOpen={() => void openFolder()} />
-            )}
-            <div className="results" ref={resultsRef}>
-              {picking ? picker : gatherSlug !== null ? gatherPane : listContent}
-            </div>
+            {folderHint}
+            <div className="results" ref={resultsRef}>{sidePane}</div>
           </aside>
           <main className="pane-main">
-            {dropped.length > 0 ? (
-              <PlaceView
-                path={dropped[0]!}
-                onDone={(result) => {
-                  setPlaced(result);
-                  setDropped((queue) => queue.slice(1));
-                }}
-                onCancel={() => setDropped((queue) => queue.slice(1))}
-              />
-            ) : showDocInPane ? (
-              docPane
-            ) : (
+            {placePane ?? docPane ?? (
               <div className="empty pane-empty">
-                <div className="empty-headline">Nothing open</div>
-                <div className="empty-detail dim">
-                  Select something on the left and it renders here, as it was
-                  sent — attachments and all.
-                </div>
-                <div className="empty-detail dim">⌘\\ returns to one column.</div>
+                <div className="empty-detail dim">What you select opens here.</div>
               </div>
             )}
           </main>
         </div>
-        {footer}
-        {showActions && (
-          <Actions hit={current} actions={actions} onClose={() => setShowActions(false)} />
-        )}
-        {showKeys && <Keys onClose={() => setShowKeys(false)} />}
-        {/* A drop target you can see. Dashed rather than solid, because the panel
-            is not a well and the file is not falling in yet. */}
-        {dragging && dropped.length === 0 && (
-          <div className="drop-veil">
-            <div className="drop-veil-inner">
-                <div className="drop-title">Drop it here</div>
-                <div className="dim">Muster will say where it thinks it belongs</div>
-            </div>
+      ) : (
+        <>
+          {searchBox}
+          {folderHint}
+          <div
+            className={`results${reading || gathering || dropped.length ? " reading" : ""}`}
+            ref={resultsRef}
+          >
+            {placePane ?? (picking ? picker : docPane ?? sidePane)}
           </div>
-        )}
-
-        {placed && (
-          <Placed
-            name={placed.name}
-            to={placed.to}
-            onUndo={
-                placed.move == null
-                  ? null
-                  : async () => {
-                        const move = placed.move as number;
-                        setPlaced(null);
-                        try {
-                          await api.placeUndo(move);
-                          setPlaceFlash("Put back where it was");
-                        } catch {
-                          setPlaceFlash("Could not put it back");
-                        }
-                    }
-            }
-            onClose={() => setPlaced(null)}
-          />
-        )}
-
-        {placeFlash && <div className="doc-flash place-flash">{placeFlash}</div>}
-      </div>
-    );
-  }
-
-  return (
-    <div className="app" onKeyDown={onKeyDown}>
-      {searchBox}
-
-      {folderHint}
-
-      <div className={`results${reading || gathering || dropped.length ? " reading" : ""}`} ref={resultsRef}>
-        {dropped.length > 0 ? (
-          <PlaceView
-            path={dropped[0]!}
-            onDone={(result) => {
-              setPlaced(result);
-              setDropped((queue) => queue.slice(1));
-            }}
-            onCancel={() => setDropped((queue) => queue.slice(1))}
-          />
-        ) : picking
-          ? picker
-          : gatherSlug !== null && !reading
-            ? gatherPane
-            : reading
-              ? docPane
-              : listContent}
-      </div>
+        </>
+      )}
 
       {footer}
 
@@ -1206,25 +1203,12 @@ export default function App() {
         <Placed
           name={placed.name}
           to={placed.to}
-          onUndo={
-            placed.move == null
-              ? null
-              : async () => {
-                  const move = placed.move as number;
-                  setPlaced(null);
-                  try {
-                    await api.placeUndo(move);
-                    setPlaceFlash("Put back where it was");
-                  } catch {
-                    setPlaceFlash("Could not put it back");
-                  }
-                }
-          }
+          onUndo={placed.move == null ? null : () => undoMove(placed.move!)}
           onClose={() => setPlaced(null)}
         />
       )}
 
-      {placeFlash && <div className="doc-flash place-flash">{placeFlash}</div>}
+      {flash && <div className="doc-flash place-flash">{flash}</div>}
     </div>
   );
 }
