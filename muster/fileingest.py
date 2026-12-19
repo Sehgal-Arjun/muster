@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -22,16 +23,12 @@ from pathlib import Path
 
 from muster.chunking import chunk_text
 from muster.connectors.files import FileRecord, content_hash, spotlight
+from muster.db import transaction
 from muster.ingest import _insert_chunks, _now
 
 log = logging.getLogger(__name__)
 
 SOURCE = "file"
-
-# In priority order, best first. mtime is last because it lies constantly: a
-# backup, a sync client or an editor rewrites it for reasons that have nothing
-# to do with when the document was written.
-DATE_SOURCES = ("exif", "pdfmeta", "birthtime", "mtime")
 
 
 @dataclass
@@ -98,7 +95,12 @@ def pdf_date(path: Path) -> str | None:
 
 
 def resolve_date(record: FileRecord) -> tuple[str, str]:
-    """The best date available, and which kind it is."""
+    """The best date available, and which kind it is.
+
+    mtime is last because it lies constantly: a backup, a sync client or an
+    editor rewrites it for reasons that have nothing to do with when the
+    document was written.
+    """
     name = record.path.name.lower()
     if name.endswith((".jpg", ".jpeg", ".tiff", ".tif", ".heic", ".png")):
         found = exif_date(record.path)
@@ -156,15 +158,12 @@ def ingest_file(conn, record: FileRecord, *, force: bool = False) -> FileResult:
             "SELECT id, source_uid FROM docs WHERE source = ? AND content_hash = ?",
             (SOURCE, digest),
         ).fetchone()
-        if moved and not Path(moved["source_uid"]).exists():
-            conn.execute(
-                "UPDATE docs SET source_uid = ?, meta_json = ? WHERE id = ?",
-                (record.source_uid, json.dumps(_metadata(record, digest)), moved["id"]),
-            )
-            conn.commit()
+        if moved and not still_there(Path(moved["source_uid"])):
+            with transaction(conn):
+                repoint(conn, moved["id"], record.path, _metadata(record, digest))
             return FileResult(doc_id=moved["id"], moved=True)
 
-    if existing and existing["content_hash"] == digest and not needs_repair:
+    if existing and existing["content_hash"] == digest and not needs_repair and not force:
         # Touched but not changed. Record the new mtime so the cheap check above
         # succeeds next time instead of hashing it again on every walk.
         conn.execute(
@@ -192,42 +191,73 @@ def ingest_file(conn, record: FileRecord, *, force: bool = False) -> FileResult:
     doc_date, date_source = resolve_date(record)
     meta = _metadata(record, digest)
 
-    if existing:
-        conn.execute(
-            "UPDATE docs SET content_hash = ?, mime = ?, title = ?, doc_date = ?,"
-            " date_source = ?, meta_json = ?, ingested_at = ? WHERE id = ?",
-            (
-                digest, record.mime, record.path.name, doc_date, date_source,
-                json.dumps(meta), _now(), existing["id"],
-            ),
-        )
-        # The triggers keep the FTS index in step with chunks, so replacing them
-        # wholesale is enough; touching chunks_fts directly would desynchronise it.
-        conn.execute("DELETE FROM chunks WHERE doc_id = ?", (existing["id"],))
-        doc_id = existing["id"]
-        result = FileResult(doc_id=doc_id, updated=True, date_source=date_source)
-    else:
-        cursor = conn.execute(
-            """
-            INSERT INTO docs (
-                source, source_uid, origin, content_hash, blob_path, mime, title,
-                doc_date, date_source, counterparty, thread_uid, meta_json,
-                category, sender, sender_name, ingested_at
-            ) VALUES (?, ?, 'captured', ?, NULL, ?, ?, ?, ?, NULL, NULL, ?,
-                      NULL, NULL, NULL, ?)
-            """,
-            (
-                SOURCE, record.source_uid, digest, record.mime, record.path.name,
-                doc_date, date_source, json.dumps(meta), _now(),
-            ),
-        )
-        doc_id = int(cursor.lastrowid)
-        result = FileResult(doc_id=doc_id, created=True, date_source=date_source)
+    # All of it or none: a run stopped halfway left the new fingerprint beside
+    # half the text, and every later pass saw a file that had not changed.
+    with transaction(conn):
+        if existing:
+            conn.execute(
+                "UPDATE docs SET content_hash = ?, mime = ?, title = ?, doc_date = ?,"
+                " date_source = ?, meta_json = ?, ingested_at = ? WHERE id = ?",
+                (
+                    digest, record.mime, record.path.name, doc_date, date_source,
+                    json.dumps(meta), _now(), existing["id"],
+                ),
+            )
+            # The triggers keep the FTS index in step with chunks, so replacing them
+            # wholesale is enough; touching chunks_fts directly would desynchronise it.
+            conn.execute("DELETE FROM chunks WHERE doc_id = ?", (existing["id"],))
+            doc_id = existing["id"]
+            result = FileResult(doc_id=doc_id, updated=True, date_source=date_source)
+        else:
+            cursor = conn.execute(
+                """
+                INSERT INTO docs (
+                    source, source_uid, origin, content_hash, blob_path, mime, title,
+                    doc_date, date_source, counterparty, thread_uid, meta_json,
+                    category, sender, sender_name, ingested_at
+                ) VALUES (?, ?, 'captured', ?, NULL, ?, ?, ?, ?, NULL, NULL, ?,
+                          NULL, NULL, NULL, ?)
+                """,
+                (
+                    SOURCE, record.source_uid, digest, record.mime, record.path.name,
+                    doc_date, date_source, json.dumps(meta), _now(),
+                ),
+            )
+            doc_id = int(cursor.lastrowid)
+            result = FileResult(doc_id=doc_id, created=True, date_source=date_source)
 
-    result.chunks = _insert_chunks(conn, doc_id, chunks, title=record.path.name)
+        result.chunks = _insert_chunks(conn, doc_id, chunks, title=record.path.name)
     result.empty = not text.strip()
-    conn.commit()
     return result
+
+
+def still_there(path: Path) -> bool:
+    """Whether a file exists under exactly this name.
+
+    The disk ignores case and `exists` with it, so renaming lease.txt to
+    Lease.txt looked like a second file and left the first in the index.
+    """
+    try:
+        return path.exists() and path.name in os.listdir(path.parent)
+    except OSError:
+        return path.exists()
+
+
+def repoint(conn, doc_id: int, path: Path, meta: dict) -> None:
+    """Record a file's new path, and its new name everywhere a search looks."""
+    before = conn.execute("SELECT title FROM docs WHERE id = ?", (doc_id,)).fetchone()[0]
+    conn.execute(
+        "UPDATE docs SET source_uid = ?, meta_json = ?, title = ?, missing_since = NULL"
+        " WHERE id = ?",
+        (str(path), json.dumps(meta), path.name, doc_id),
+    )
+    conn.execute("UPDATE chunks SET title = ? WHERE doc_id = ?", (path.name, doc_id))
+    # A photograph's only text is its name.
+    if before:
+        conn.execute(
+            "UPDATE chunks SET text = ? WHERE doc_id = ? AND text = ?",
+            (name_text(path), doc_id, name_text(Path(before))),
+        )
 
 
 def _metadata(record: FileRecord, digest: str) -> dict:
