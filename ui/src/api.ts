@@ -408,12 +408,6 @@ async function postJson<T>(path: string, body: unknown): Promise<T> {
   return (await response.json()) as T;
 }
 
-async function del<T>(path: string): Promise<T> {
-  const response = await fetch(new URL(path, BASE), { method: "DELETE" });
-  if (!response.ok) throw new ApiError("http_error", `${response.status}`, response.status);
-  return (await response.json()) as T;
-}
-
 async function get<T>(path: string, params?: Record<string, unknown>): Promise<T> {
   const url = new URL(path, BASE);
   for (const [key, value] of Object.entries(params ?? {})) {
@@ -490,13 +484,6 @@ export const api = {
   confirmProcess: (name: string, anchors: string[]) =>
     postJson<{ slug: string; name: string }>("/process/confirm", { name, anchors }),
 
-  addAnchor: (slug: string, kind: string, value: string) =>
-    postJson<{ added: boolean }>(`/process/${slug}/anchor`, { kind, value }),
-  removeAnchor: (slug: string, kind: string, value: string) =>
-    del<{ removed: boolean }>(
-      `/process/${slug}/anchor?kind=${encodeURIComponent(kind)}&value=${encodeURIComponent(value)}`,
-    ),
-
   dismissItem: (slug: string, what: string, opts: { undo?: boolean; verdict?: string } = {}) =>
     postJson<{ settled: boolean }>(`/process/${slug}/dismiss`, { what, ...opts }),
   body: (id: number) => get<MessageBody>(`/doc/${id}/body`),
@@ -505,8 +492,7 @@ export const api = {
   refresh: () => post<SyncJob>("/sync/refresh"),
   syncJob: (id: string) => get<SyncJob>(`/sync/jobs/${id}`),
   status: () => get<StatusResponse>("/status"),
-  blobUrl: (hash: string, download = false) =>
-    `${BASE}/blob/${hash}${download ? "?download=1" : ""}`,
+  blobUrl: (hash: string) => `${BASE}/blob/${hash}`,
 
   /** Where those bytes actually live, for Finder. */
   blobPath: (blobDir: string, hash: string) =>
