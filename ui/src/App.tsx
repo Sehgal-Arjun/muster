@@ -422,8 +422,11 @@ export default function App() {
       // keystroke — you get the result back if you want it, and pay nothing if
       // you don't.
       requestAnimationFrame(() => {
-        inputRef.current?.focus();
-        inputRef.current?.select();
+        // A dropped file still waiting for a folder has the box that matters.
+        const waiting = document.querySelector<HTMLInputElement>(".place-filter");
+        const field = waiting ?? inputRef.current;
+        field?.focus();
+        field?.select();
       });
       // The question is kept; the mode is not. Keyword and vector are
       // experiments you run on one query, and one left switched on made every
@@ -435,6 +438,10 @@ export default function App() {
       setStack([]);
       setGatherSlug(null);
       setPicking(false);
+      // The ⌘K sheet owns the keyboard while it is up. Left open behind a hidden
+      // panel, it came back still owning it, with focus in the box behind.
+      setShowActions(false);
+      setShowKeys(false);
       void refresh();
       wake();
     };
@@ -732,12 +739,11 @@ export default function App() {
       setQuery(text);
       setGatherSlug(null);
       setReadingItem(null);
-      if (split) {
-        setStack((open) => open.slice(0, 1));
-      } else {
-        setStack([]);
-        setDropped([]); // Nothing has been moved; the file is where it was.
-      }
+      // Nothing has been moved; the file is where it was. Left waiting, its
+      // folder box took focus when it appeared, halfway through the word being
+      // typed, and Enter then moved the file.
+      setDropped([]);
+      setStack((open) => (split ? open.slice(0, 1) : []));
     },
     [split],
   );
@@ -997,11 +1003,20 @@ export default function App() {
   const onKey = (event: KeyboardEvent) => {
     // Enter while choosing a character is the input method's, not ours.
     if (event.isComposing) return;
-    // The sheet has its own field, list and Escape.
-    if (showActions) return;
-
     const key = event.key.toLowerCase();
-    const meta = event.metaKey || event.ctrlKey;
+    // The sheet has its own field and list. Escape is answered here as well,
+    // because the sheet hears it only while that field has focus.
+    if (showActions) {
+      if (key === "escape") {
+        event.preventDefault();
+        setShowActions(false);
+      }
+      return;
+    }
+
+    // ⌘ only. Ctrl has its own meanings in every text field on a Mac: Ctrl-H
+    // deletes a letter, and here it wiped the whole search.
+    const meta = event.metaKey;
     const does = (act: () => void) => {
       event.preventDefault();
       act();
@@ -1041,7 +1056,11 @@ export default function App() {
       });
     }
     if (!isTextField(event.target)) {
-      const types = !event.altKey && !meta && event.key.length === 1 && event.key !== " ";
+      // Option and dead keys type characters too: @ on a German keyboard is one.
+      // Space is typing unless it would press the button it was pressed on.
+      const pressing = event.key === " " && !!(event.target as Element | null)?.closest?.("button");
+      const types =
+        !meta && !event.ctrlKey && !pressing && (event.key.length === 1 || event.key === "Dead");
       if (types || key === "backspace" || (meta && key === "v")) input?.focus();
     }
 

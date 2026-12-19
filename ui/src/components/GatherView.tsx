@@ -165,7 +165,7 @@ export function GatherView({
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (!view) return;
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "e") {
+      if (event.metaKey && event.key.toLowerCase() === "e") {
         // Bound whether or not there are open items: a process with nothing
         // examined has no open items *and* nothing to show, which is exactly
         // when this is needed.
@@ -181,11 +181,11 @@ export function GatherView({
       } else if (event.key === "ArrowUp") {
         event.preventDefault();
         setSelected((i) => Math.max(i - 1, 0));
-      } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "d") {
+      } else if (event.metaKey && event.key.toLowerCase() === "d") {
         event.preventDefault();
         const item = open[selected];
         if (item) void settle(item, "done");
-      } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") {
+      } else if (event.metaKey && event.key.toLowerCase() === "z") {
         event.preventDefault();
         void undoSettle();
       }
