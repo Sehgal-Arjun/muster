@@ -34,7 +34,7 @@ def client(conn: sqlite3.Connection, cfg) -> TestClient:
     raw = next(iter(MboxConnector(FIXTURE).fetch())).raw
     ingest_message(conn, store, source="file", source_uid="duplicate-copy", raw=raw)
     conn.commit()
-    return TestClient(create_app(cfg))
+    return TestClient(create_app(cfg), base_url="http://127.0.0.1")
 
 
 # --- /search --------------------------------------------------------------
@@ -1145,3 +1145,55 @@ def test_waking_returns_before_the_work_is_done(client, monkeypatch) -> None:
     assert client.post("/wake").status_code == 200
     release.set()
     assert calls == [1]
+
+
+# --- who may talk to it ---------------------------------------------------
+
+
+def test_a_site_that_resolves_to_this_machine_is_refused(client) -> None:
+    """DNS rebinding: same-origin to the browser, so CORS never hears about it."""
+    assert client.get("/status", headers={"Host": "evil.example:8765"}).status_code == 403
+    for host in ("localhost:8765", "127.0.0.1:8765", "[::1]:8765"):
+        assert client.get("/status", headers={"Host": host}).status_code == 200
+
+
+def test_another_site_cannot_post_here(client) -> None:
+    """CORS hides the answer to a bodyless POST, and lets it happen."""
+    for origin in ("https://evil.example", "null", "http://localhost.evil.example"):
+        assert client.post("/wake", headers={"Origin": origin}).status_code == 403
+
+
+def test_the_panel_can_post_here(client, monkeypatch) -> None:
+    monkeypatch.setattr("muster.search.vector_search", lambda *a, **k: [])
+    assert client.post("/wake", headers={"Origin": "tauri://localhost"}).status_code == 200
+    assert client.post("/wake").status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("mime", "inline"),
+    [
+        ("application/pdf", True), ("image/png", True), ("image/jpeg", True),
+        ("text/html", False), ("image/svg+xml", False), ("application/xhtml+xml", False),
+        ("text/html; charset=utf-8", False),
+    ],
+)
+def test_only_documents_that_cannot_run_scripts_are_shown_in_place(mime, inline) -> None:
+    from muster.api import _served_as
+
+    headers = _served_as(mime, "a", False)
+    assert headers["Content-Disposition"].startswith("inline" if inline else "attachment")
+    assert headers["X-Content-Type-Options"] == "nosniff"
+    assert ("sandbox" in headers.get("Content-Security-Policy", "")) is not inline
+
+
+def test_any_filename_can_be_served() -> None:
+    """A macOS screenshot's name has a narrow space in it, and was a 500."""
+    from urllib.parse import quote
+
+    from muster.api import _served_as
+
+    name = 'Screenshot 9.41\u202fPM \u2013 "final".png'
+    value = _served_as("image/png", name, False)["Content-Disposition"]
+    value.encode("latin-1")
+    assert quote(name, safe="") in value
+    assert value.count('"') == 2
