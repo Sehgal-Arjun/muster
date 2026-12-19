@@ -253,3 +253,19 @@ def test_a_cache_recorded_against_another_model_is_reported(conn, cfg) -> None:
     finding = _findings(report, "judgement cache")
     assert finding.status == doctor.WARN
     assert "different model" in finding.detail
+
+
+def test_an_index_that_lost_its_rows_is_noticed(conn) -> None:
+    """The plain check passes on an empty index, which is the drift to catch."""
+    _seed_chunks(conn)
+
+    def status() -> str:
+        report = doctor.Report()
+        doctor.check_fts(conn, report)
+        return _findings(report, "keyword index").status
+
+    assert status() == doctor.OK
+    conn.execute("INSERT INTO chunks_fts (chunks_fts) VALUES ('delete-all')")
+    assert status() == doctor.FAIL
+    conn.execute("INSERT INTO chunks_fts (chunks_fts) VALUES ('rebuild')")
+    assert status() == doctor.OK
