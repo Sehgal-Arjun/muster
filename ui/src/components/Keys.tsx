@@ -1,12 +1,4 @@
-/**
- * Every keystroke, on demand.
- *
- * The footer used to try to be this, and could not: thirteen hints in a panel
- * 720 points wide wrapped into a second row and pushed "reveal in Finder" into a
- * column of its own. A hint bar is a reminder of the three or four keys you
- * reach for constantly; the full set is reference material, and reference
- * material belongs behind a key rather than under the results.
- */
+/** Every keystroke, on demand. Reference material, so it is behind a key. */
 
 const GROUPS: Array<[string, Array<[string, string]>]> = [
   ["Everywhere", [
@@ -25,7 +17,7 @@ const GROUPS: Array<[string, Array<[string, string]>]> = [
     ["⌘↵", "reveal the original in Finder"],
     ["⌘O", "open in Gmail, Preview or the browser"],
     ["⌘⇧F", "open the folder a query suggests"],
-    ["⌘K", "actions for the selected result"],
+    ["⌘K", "actions, and why this result is here"],
     ["⌘S", "newest first, or best match first"],
     ["⌘1 ⌘2 ⌘3", "hybrid, keyword or vector"],
   ]],
@@ -34,6 +26,7 @@ const GROUPS: Array<[string, Array<[string, string]>]> = [
     ["page ↑ ↓", "scroll a page"],
     ["↵", "open the selected attachment"],
     ["⌘C", "copy the body"],
+    ["⌘I", "details: addresses, path, thread"],
     ["⌘D", "settle the item this came from"],
   ]],
   ["A dropped file", [
@@ -56,9 +49,10 @@ export function Keys({ onClose }: { onClose: () => void }) {
       <div className="sheet keys-sheet" onClick={(event) => event.stopPropagation()}>
         <div className="sheet-head">Keys · esc to close</div>
         <div className="keys-body">
+          <div className="keys-columns">
           {GROUPS.map(([title, keys]) => (
             <section key={title} className="keys-group">
-              <div className="keys-title dim">{title}</div>
+              <div className="keys-title">{title}</div>
               {keys.map(([key, what]) => (
                 <div key={`${title}-${key}`} className="keys-row">
                   <kbd>{key}</kbd>
@@ -67,6 +61,7 @@ export function Keys({ onClose }: { onClose: () => void }) {
               ))}
             </section>
           ))}
+          </div>
         </div>
       </div>
     </div>

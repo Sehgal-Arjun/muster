@@ -1,13 +1,9 @@
 import { useState } from "react";
 import { api, type Hit } from "../api";
-import { shortDate as sharedShortDate } from "../dates";
+import { shortDate } from "../dates";
+import { folderOf } from "../paths";
 import { Icon } from "./Icon";
-import { Score } from "./Score";
 import { Snippet } from "./Snippet";
-
-function shortDate(iso: string): string {
-  return sharedShortDate(iso, { year: false });
-}
 
 /**
  * The document itself where there is something to show, the generic glyph
@@ -16,20 +12,32 @@ function shortDate(iso: string): string {
  */
 function Thumb({ hit }: { hit: Hit }) {
   const [failed, setFailed] = useState(false);
-  if (!hit.preview || failed) return <Icon kind={hit.kind} mime={hit.mime} />;
   return (
-    <img
-      className="thumb"
-      src={api.thumbUrl(hit.doc_id, 96)}
-      alt=""
-      loading="lazy"
-      // A preview that 404s must fall back to the icon, not leave a broken
-      // image in the row.
-      onError={() => setFailed(true)}
-    />
+    <span className="lead">
+      {!hit.preview || failed ? (
+        <Icon kind={hit.kind} mime={hit.mime} />
+      ) : (
+        <img
+          className="thumb"
+          src={api.thumbUrl(hit.doc_id, 96)}
+          alt=""
+          loading="lazy"
+          // A preview that 404s must fall back to the icon, not leave a broken
+          // image in the row.
+          onError={() => setFailed(true)}
+        />
+      )}
+    </span>
   );
 }
 
+/**
+ * What it is called, when, and where it is from. Two lines.
+ *
+ * Why it ranked here, its category and its source used to be on every row, and
+ * were read on almost none of them. They are in ⌘K, beside the things to do
+ * about them.
+ */
 export function ResultRow({
   hit,
   selected,
@@ -44,7 +52,10 @@ export function ResultRow({
   onOpen: () => void;
 }) {
   const copies = hit.sources.length;
-  const who = hit.sender?.name || hit.sender?.address || hit.counterparty;
+  // For a file, the folder: ten files called Passport differ only in that.
+  const from = hit.path
+    ? folderOf(hit.path)
+    : hit.sender?.name || hit.sender?.address || hit.counterparty;
 
   return (
     <li
@@ -62,25 +73,25 @@ export function ResultRow({
         <div className="row-title">
           <span className="title">{hit.title || "(no subject)"}</span>
           {copies > 1 && (
-            <span className="copies" title={`${copies} identical copies in these results`}>
+            <span className="aside" title={`${copies} identical copies in these results`}>
               ×{copies}
             </span>
           )}
-        </div>
-        <Snippet text={hit.snippet} />
-        <div className="row-meta">
-          {who && <span className="who">{who}</span>}
-          <span>{shortDate(hit.date)}</span>
-          <span className="source">{hit.source}</span>
           {hit.attachment_count > 0 && (
-            <span title={`${hit.attachment_count} attachments`}>
-              ¶ {hit.attachment_count}
+            <span
+              className="aside clip"
+              title={`${hit.attachment_count} attachment${hit.attachment_count > 1 ? "s" : ""}`}
+            >
+              <Icon kind="attachment" mime={null} />
             </span>
           )}
-          {hit.category && <span className="chip">{hit.category}</span>}
+          <span className="when">{shortDate(hit.date, { year: false })}</span>
+        </div>
+        <div className="row-sub">
+          {from && <span className="from">{from}</span>}
+          <Snippet text={hit.snippet} />
         </div>
       </div>
-      <Score score={hit.score} />
     </li>
   );
 }
