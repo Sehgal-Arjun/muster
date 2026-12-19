@@ -192,6 +192,7 @@ export function DocView({
       const opener = await import("@tauri-apps/plugin-opener");
       const web = doc ? webmailUrl(doc) : null;
       if (web) await opener.openUrl(web);
+      else if (view.kind === "blob") await opener.openUrl(api.blobUrl(view.hash));
       else if (doc?.provenance?.path) await opener.openPath(doc.provenance.path);
       else if (doc?.blob) await opener.openUrl(api.bytesUrl(doc.blob.url));
       else return;
@@ -199,7 +200,7 @@ export function DocView({
     } catch (cause) {
       setFlash(`Could not open: ${cause}`);
     }
-  }, [doc]);
+  }, [doc, view]);
 
   const onPlainOnly = useCallback(() => setPlainOnly(true), []);
 
@@ -269,6 +270,8 @@ export function DocView({
           // that means nothing; opening it where it lives is what was wanted.
           void (selected
             ? reveal(selected.content_hash)
+            : view.kind === "blob"
+              ? reveal(view.hash)
             : isMessageDoc(doc)
               ? openExternally()
               : reveal(doc?.blob?.hash ?? null, doc?.provenance?.path));
