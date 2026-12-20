@@ -1852,9 +1852,9 @@ def _render_thumb(data: bytes, mime: str | None, size: int) -> bytes | None:
             pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
             return pix.tobytes("png")
 
-    from PIL import Image
+    from muster.extract import open_image
 
-    with Image.open(io.BytesIO(data)) as image:
+    with open_image(data) as image:
         image = image.convert("RGB")
         image.thumbnail((size, size))
         out = io.BytesIO()

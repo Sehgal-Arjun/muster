@@ -78,7 +78,7 @@ DOCUMENT_EXTENSIONS = (
     ".pdf", ".docx", ".doc", ".txt", ".md", ".markdown", ".rtf", ".rtfd",
     ".pages", ".numbers", ".key", ".odt", ".epub", ".csv",
     ".html", ".htm", ".xhtml",
-    ".png", ".jpg", ".jpeg", ".tiff", ".tif", ".heic", ".webp", ".gif", ".bmp",
+    ".png", ".jpg", ".jpeg", ".tiff", ".tif", ".heic", ".heif", ".webp", ".gif", ".bmp",
 )
 
 # Files whose contents are secrets. Indexing them would put credentials into a
