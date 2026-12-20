@@ -233,6 +233,15 @@ fn start_server() -> Result<String, String> {
     Err("only macOS runs the server under launchd".into())
 }
 
+/// Whether a mouse button is down, for telling a click on a PDF from a drag.
+#[tauri::command]
+fn pointer_down() -> bool {
+    #[cfg(target_os = "macos")]
+    return mouse_is_down();
+    #[cfg(not(target_os = "macos"))]
+    return false;
+}
+
 #[tauri::command]
 fn hide_panel(app: tauri::AppHandle) {
     hide(&app);
@@ -591,7 +600,7 @@ pub fn run() {
 
     builder
         .invoke_handler(tauri::generate_handler![
-            hide_panel, start_server, set_layout, start_drag, set_pinned
+            hide_panel, start_server, set_layout, start_drag, set_pinned, pointer_down
         ])
         .setup(|app| {
             // No Dock icon and no menu bar: this is summoned, not launched.

@@ -795,18 +795,39 @@ export default function App() {
    * keeps every keystroke, Escape included.
    *
    * An email gives the keyboard back at once. Text selected in it stays
-   * selected, and ⌘C in DocView reads it from out here. A PDF's selection
-   * cannot be read, so it keeps the keyboard, for copying, until the pointer
-   * leaves it.
+   * selected, and ⌘C in DocView reads it from out here. A PDF forgets its
+   * selection as soon as it loses the keyboard, so it gives it back after a
+   * plain click, and after selecting keeps it for ⌘C until the pointer leaves.
    */
   useEffect(() => {
+    let lastClick = 0;
+    const afterPdfClick = async (frame: HTMLIFrameElement) => {
+      // A second click so soon is a double click, which selects a word.
+      const again = Date.now() - lastClick < 500;
+      lastClick = Date.now();
+      if (again || USE_MOCK) return;
+      try {
+        // The frame reports no mouse events, so the app is asked instead.
+        const { invoke } = await import("@tauri-apps/api/core");
+        const { cursorPosition } = await import("@tauri-apps/api/window");
+        const from = await cursorPosition();
+        while (await invoke<boolean>("pointer_down")) {
+          await new Promise((done) => setTimeout(done, 30));
+        }
+        const to = await cursorPosition();
+        const dragged = Math.hypot(to.x - from.x, to.y - from.y) > 6;
+        if (!dragged && document.activeElement === frame) inputRef.current?.focus();
+      } catch {
+        // Not in the app. The pointer leaving still gives it back.
+      }
+    };
     const clicked = () => {
       // Focus has not landed in the frame yet when the window loses it.
       setTimeout(() => {
         const frame = document.activeElement;
-        if (frame instanceof HTMLIFrameElement && frame.classList.contains("mail-frame")) {
-          inputRef.current?.focus();
-        }
+        if (!(frame instanceof HTMLIFrameElement)) return;
+        if (frame.classList.contains("mail-frame")) inputRef.current?.focus();
+        else void afterPdfClick(frame);
       }, 0);
     };
     const left = () => {
