@@ -29,12 +29,23 @@ say() { printf "  %s\n" "$*"; }
 
 echo "Installing Muster"
 
+# First, because it is the step that can refuse: the new code may expect a newer
+# schema, and until this succeeds nothing has been replaced.
+"$MUSTER_BIN" init >/dev/null
+say "database   up to date"
+
 # --- 1. the app ------------------------------------------------------------
 # Quit a running copy first: replacing a bundle under a live process leaves it
 # in a state where the panel is up but its resources are gone.
-pkill -f "/Applications/Muster.app" 2>/dev/null || true
+#
+# Copied beside the old one first, so a full disk leaves the old one in place.
+rm -rf "$APP_DST.new"
+cp -R "$APP_SRC" "$APP_DST.new"
+osascript -e 'quit app "Muster"' >/dev/null 2>&1 || true
+pkill -f "Muster.app/Contents/MacOS/muster-ui" 2>/dev/null || true
+sleep 1
 rm -rf "$APP_DST"
-cp -R "$APP_SRC" "$APP_DST"
+mv "$APP_DST.new" "$APP_DST"
 say "app        $APP_DST"
 
 # --- 2. the server ---------------------------------------------------------
@@ -43,10 +54,6 @@ sed -e "s|__MUSTER_BIN__|$MUSTER_BIN|g" \
     -e "s|__HOME__|$HOME|g" \
     -e "s|__REPO__|$REPO|g" \
     "$REPO/packaging/muster.serve.plist" > "$AGENT"
-
-# The new code may expect a newer schema, so bring the database up to it first.
-"$MUSTER_BIN" init >/dev/null
-say "database   up to date"
 
 # bootout before bootstrap: launchctl refuses to load a label already present,
 # and this script has to be safe to re-run after every rebuild.
@@ -78,19 +85,22 @@ say "sync       launchd dev.muster.desktop.sync (log: ~/.muster/logs/sync.log)"
 
 # --- 3. launch at login ----------------------------------------------------
 osascript -e 'tell application "System Events" to delete every login item whose name is "Muster"' >/dev/null 2>&1 || true
-osascript -e "tell application \"System Events\" to make login item at end with properties {path:\"$APP_DST\", hidden:true}" >/dev/null
-say "login item Muster (hidden)"
+osascript -e "tell application \"System Events\" to make login item at end with properties {path:\"$APP_DST\", hidden:true}" >/dev/null 2>&1 \
+    && say "login item Muster (hidden)" \
+    || say "login item NOT added — macOS refused. Add Muster under System Settings > General > Login Items."
 
 # --- wait for the server, so the first hotkey press is not a broken panel ---
 printf "  waiting for the index"
+up=
 for _ in $(seq 1 30); do
     if curl -sf -o /dev/null --max-time 1 http://127.0.0.1:8765/status; then
-        printf " up\n"; break
+        printf " up\n"; up=1; break
     fi
     printf "."; sleep 1
 done
 
 open -a "$APP_DST"
+[ -n "$up" ] || { printf "\n" >&2; echo "The app is installed, but the server is not answering. See ~/.muster/serve.log" >&2; exit 1; }
 
 cat <<EOF
 
