@@ -257,8 +257,12 @@ export function DocView({
         const field = document.activeElement;
         if (field instanceof HTMLInputElement && field.selectionStart !== field.selectionEnd) return;
         event.preventDefault();
-        void navigator.clipboard.writeText(doc?.text ?? "");
-        setFlash("Body copied");
+        // An email is in a frame that gives the keyboard away, so its selection
+        // is neither of the two above.
+        const mail = scrollRef.current?.querySelector<HTMLIFrameElement>(".mail-frame");
+        const picked = mail?.contentWindow?.getSelection()?.toString();
+        void navigator.clipboard.writeText(picked || (doc?.text ?? ""));
+        setFlash(picked ? "Copied" : "Body copied");
         return;
       }
 
