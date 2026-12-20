@@ -1222,3 +1222,19 @@ def test_a_process_view_notices_what_changed_in_place(client, conn) -> None:
     before = _view_key(conn, process)
     conn.execute("UPDATE docs SET missing_since = 'x' WHERE id = (SELECT min(id) FROM docs)")
     assert _view_key(conn, process) != before
+
+
+def test_a_crash_is_reported_as_one(client, monkeypatch) -> None:
+    """Without the CORS header the panel cannot read it, and says "no server"."""
+    import muster.api
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(muster.api, "run_search", broken)
+    origin = "tauri://localhost"
+    answer = client.get("/search?q=lease", headers={"Origin": origin})
+    assert answer.status_code == 500
+    assert answer.headers["access-control-allow-origin"] == origin
+    assert answer.json()["error"]["code"] == "internal"
+    assert "secret" not in answer.text
