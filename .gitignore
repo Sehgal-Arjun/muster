@@ -33,7 +33,8 @@ GATHER_DECISIONS.md
 state-of-the-app.md
 token.json
 ui/dist/
-ui/node_modules/
+# No trailing slash: a link to one is not a directory, and got committed.
+ui/node_modules
 ui/src-tauri/gen/
 ui/src-tauri/target/
 venv/
