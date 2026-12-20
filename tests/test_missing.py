@@ -215,3 +215,22 @@ def test_a_file_deleted_under_a_symlinked_root_is_noticed(conn, tmp_path) -> Non
         ingest_file(conn, record)
     (real / "a.txt").unlink()
     assert sweep_files(conn, [link], seen_paths=set())[0] == 1
+
+
+def test_only_textless_files_in_skipped_folders_are_forgotten(conn, tmp_path) -> None:
+    """A lecture in `out` has text and stays. A build leftover has none and goes."""
+    ids = {}
+    for name in ("dist", "out", "notes"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / f"{name}.txt").write_text("warehouse lease")
+        walker = FileConnector((str(tmp_path),), excluded_dirs=())
+        record = next(r for r in walker.walk() if r.path.name == f"{name}.txt")
+        ids[name] = ingest_file(conn, record).doc_id
+    for name in ("dist", "notes"):
+        conn.execute("DELETE FROM chunks WHERE doc_id = ?", (ids[name],))
+
+    walker = FileConnector((str(tmp_path),))
+    assert missing.drop_unreachable(conn, [tmp_path / "elsewhere"], walker.skip_dir) == 0
+    assert missing.drop_unreachable(conn, [tmp_path], walker.skip_dir) == 1
+    assert {r[0] for r in conn.execute("SELECT id FROM docs")} == {ids["out"], ids["notes"]}
+    assert (tmp_path / "dist" / "dist.txt").exists()

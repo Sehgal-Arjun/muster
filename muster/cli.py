@@ -284,7 +284,7 @@ def _run_file_pass() -> int:
     from muster import syncstate
     from muster.connectors.files import FileConnector
     from muster.fileingest import ingest_file
-    from muster.missing import sweep_files
+    from muster.missing import drop_unreachable, sweep_files
 
     cfg = load_config()
     if not cfg.files.roots:
@@ -310,6 +310,9 @@ def _run_file_pass() -> int:
                 created += 1
         marked, restored, _trashed = sweep_files(
             conn, [Path(r) for r in connector.stats.roots_read], seen_paths=seen_paths
+        )
+        drop_unreachable(
+            conn, [Path(r) for r in connector.stats.roots_read], connector.skip_dir
         )
         _map_folders(conn, cfg, only_if_stale=True)
 
@@ -998,13 +1001,14 @@ def sync_files(
     # against roots it actually read.
     marked = restored = trashed = 0
     if not roots:
-        from muster.missing import sweep_files
+        from muster.missing import drop_unreachable, sweep_files
 
         conn = db.connect(cfg.db_path)
         try:
             marked, restored, trashed = sweep_files(
                 conn, [Path(r) for r in stats.roots_read], seen_paths=seen_paths
             )
+            drop_unreachable(conn, [Path(r) for r in stats.roots_read], connector.skip_dir)
         finally:
             conn.close()
 
