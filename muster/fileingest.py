@@ -50,6 +50,15 @@ def exif_date(path: Path) -> str | None:
     when the file holding it was written.
     """
     try:
+        if path.suffix.lower() in (".heic", ".heif"):
+            from muster.extract import photo_taken
+
+            taken = photo_taken(path.read_bytes())
+            if not taken:
+                return None
+            parsed = datetime.strptime(taken.strip(), "%Y:%m:%d %H:%M:%S")
+            return parsed.replace(tzinfo=UTC).isoformat()
+
         from PIL import Image
 
         with Image.open(path) as image:
@@ -102,7 +111,7 @@ def resolve_date(record: FileRecord) -> tuple[str, str]:
     document was written.
     """
     name = record.path.name.lower()
-    if name.endswith((".jpg", ".jpeg", ".tiff", ".tif", ".heic", ".png")):
+    if name.endswith((".jpg", ".jpeg", ".tiff", ".tif", ".heic", ".heif", ".png")):
         found = exif_date(record.path)
         if found:
             return found, "exif"
