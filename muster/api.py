@@ -624,6 +624,25 @@ def create_app(cfg: Config | None = None, *, any_host: bool = False) -> FastAPI:
         version="0.1.0",
         summary="Read-only HTTP access to a local mail index.",
     )
+
+    # Added before CORS, so inside it. FastAPI's own answer to a crash is sent
+    # from outside, without the header that lets the panel read it, and the panel
+    # took that for no server at all.
+    @app.middleware("http")
+    async def _crashes_are_answers(request: Request, call_next):
+        try:
+            return await call_next(request)
+        except Exception:
+            log.exception("%s %s failed", request.method, request.url.path)
+            return JSONResponse(
+                status_code=500,
+                content={"error": {
+                    "code": "internal",
+                    "message": "Something went wrong inside Muster."
+                               " The details are in ~/.muster/serve.log.",
+                }},
+            )
+
     app.add_middleware(
         CORSMiddleware,
         # The Tauri shell and a browser during development. Nothing else: this
