@@ -71,9 +71,6 @@ def pack(vector) -> bytes:
     return struct.pack(f"<{len(vector)}f", *(float(v) for v in vector))
 
 
-def unpack(blob: bytes) -> list[float]:
-    return list(struct.unpack(f"<{len(blob) // 4}f", blob))
-
 
 def resolve_device(preference: str | None = None) -> str:
     if preference:

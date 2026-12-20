@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import math
 import sqlite3
+import struct
 
 import pytest
 
@@ -14,7 +15,6 @@ from muster.embed import (
     pack,
     pending_groups,
     resolve_device,
-    unpack,
 )
 from muster.search import Hit, reciprocal_rank_fusion
 
@@ -67,7 +67,7 @@ MODEL = "test-model-v1"
 def test_pack_round_trips_as_float32() -> None:
     vector = [0.5, -0.25, 1.0, 0.0]
     assert len(pack(vector)) == 4 * len(vector)
-    assert unpack(pack(vector)) == pytest.approx(vector)
+    assert struct.unpack("<4f", pack(vector)) == pytest.approx(vector)
 
 
 # --- work discovery -------------------------------------------------------

@@ -77,17 +77,6 @@ class BlobStore:
         self._write_atomic(dest, data)
         return rel, digest
 
-    def put_file(self, src: Path) -> tuple[str, str]:
-        """Store a file's contents without loading it all into memory."""
-        src = Path(src)
-        digest = sha256_file(src)
-        rel = relpath_for(digest)
-        dest = self.root / rel
-        if dest.exists():
-            return rel, digest
-        with src.open("rb") as fh:
-            self._write_atomic(dest, fh)
-        return rel, digest
 
     def _write_atomic(self, dest: Path, source: bytes | object) -> None:
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -123,14 +112,6 @@ class BlobStore:
             if actual != digest:
                 raise ValueError(f"blob corrupt: {digest} contains {actual}")
         return data
-
-    def open_blob(self, digest_or_relpath: str):
-        try:
-            return self.abspath(digest_or_relpath).open("rb")
-        except FileNotFoundError as exc:
-            raise BlobNotFound(digest_or_relpath) from exc
-
-    # --- maintenance ------------------------------------------------------
 
     def iter_digests(self):
         for shard in sorted(self.root.glob("[0-9a-f][0-9a-f]")):

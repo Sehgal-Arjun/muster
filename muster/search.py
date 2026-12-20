@@ -87,10 +87,6 @@ class Hit:
     def as_ref(self) -> DocRef:
         return DocRef(self.doc_id, self.source, self.source_uid, self.title, self.doc_date)
 
-    @property
-    def rank_key(self) -> float:
-        return -self.score
-
 
 def build_match_query(query: str) -> str:
     """Turn free text into a safe FTS5 MATCH expression.

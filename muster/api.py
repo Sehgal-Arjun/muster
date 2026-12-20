@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import (
-    BackgroundTasks, Body, Depends, FastAPI, HTTPException, Query, Request, Response,
+    BackgroundTasks, Body, Depends, FastAPI, Query, Request, Response,
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse

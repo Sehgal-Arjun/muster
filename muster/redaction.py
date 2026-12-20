@@ -47,10 +47,6 @@ class RedactionMatch:
     rule: str
     mode: str
 
-    @property
-    def drops(self) -> bool:
-        return self.mode == "drop"
-
 
 class Redactor:
     """Compiled rules. Built once per run, not per message."""
