@@ -792,16 +792,32 @@ export default function App() {
 
   /**
    * A PDF or an email is a separate page inside this one, and once clicked it
-   * keeps every keystroke, Escape included. Take the keyboard back as soon as
-   * the pointer leaves it; while the pointer is there, selecting and copying
-   * inside it still work.
+   * keeps every keystroke, Escape included.
+   *
+   * An email gives the keyboard back at once. Text selected in it stays
+   * selected, and ⌘C in DocView reads it from out here. A PDF's selection
+   * cannot be read, so it keeps the keyboard, for copying, until the pointer
+   * leaves it.
    */
   useEffect(() => {
-    const reclaim = () => {
+    const clicked = () => {
+      // Focus has not landed in the frame yet when the window loses it.
+      setTimeout(() => {
+        const frame = document.activeElement;
+        if (frame instanceof HTMLIFrameElement && frame.classList.contains("mail-frame")) {
+          inputRef.current?.focus();
+        }
+      }, 0);
+    };
+    const left = () => {
       if (document.activeElement instanceof HTMLIFrameElement) inputRef.current?.focus();
     };
-    document.addEventListener("mousemove", reclaim);
-    return () => document.removeEventListener("mousemove", reclaim);
+    window.addEventListener("blur", clicked);
+    document.addEventListener("mousemove", left);
+    return () => {
+      window.removeEventListener("blur", clicked);
+      document.removeEventListener("mousemove", left);
+    };
   }, []);
 
   // Restore the list exactly where it was, once it is on screen again.
