@@ -24,6 +24,7 @@ import json
 import logging
 import sqlite3
 from datetime import UTC, datetime
+from collections.abc import Callable
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -179,3 +180,31 @@ def sweep_files(
     marked = mark_missing(conn, gone, reason="not seen by a completed walk")
     restored = unmark(conn, returned)
     return marked, restored, trashed
+
+
+def drop_unreachable(
+    conn: sqlite3.Connection, roots_read: list[Path], skip_dir: Callable[[Path], bool]
+) -> int:
+    """Forget files with no text, in folders the walk no longer enters.
+
+    Build output indexed before those folders were skipped. Nothing finds an
+    entry with no text, and no later walk will repair it. One that does have text
+    is left alone: lecture slides in a folder called `out` are still slides.
+
+    The index entry goes. The file itself is not touched.
+    """
+    stale: list[int] = []
+    for row in conn.execute(
+        "SELECT id, source_uid FROM docs d WHERE source = 'file' AND origin = 'captured'"
+        " AND json_extract(coalesce(meta_json, '{}'), '$.redacted_by') IS NULL"
+        " AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.doc_id = d.id)"
+    ):
+        path = Path(row["source_uid"])
+        for root in roots_read:
+            if path.is_relative_to(root):
+                folders = [p for p in path.parents if p != root and p.is_relative_to(root)]
+                if any(skip_dir(folder) for folder in folders):
+                    stale.append(row["id"])
+                break
+    conn.executemany("DELETE FROM docs WHERE id = ?", [(i,) for i in stale])
+    return len(stale)
