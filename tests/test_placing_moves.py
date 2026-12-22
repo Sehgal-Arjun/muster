@@ -93,3 +93,34 @@ def test_a_move_to_a_disk_without_links_still_moves(conn, places, monkeypatch) -
     placing.move(conn, source, docs)
     assert not source.exists()
     assert (docs / "scan.txt").read_text() == "nothing about what this is"
+
+
+def test_the_folder_a_file_is_in_is_never_suggested(conn, tmp_path, monkeypatch) -> None:
+    """The judgement was shown it, could pick it, and it was then offered."""
+    from muster import folders, placing
+
+    here, other = tmp_path / "Lease 2026", tmp_path / "Lease 2025"
+    for folder in (here, other):
+        folder.mkdir()
+    (here / "lease.txt").write_text("lease lease lease")
+    folders.replace_all(conn, folders.scan((str(tmp_path),), set()))
+
+    def suggest(pick) -> list[str]:
+        monkeypatch.setattr(placing, "choose", lambda *a, **k: (str(pick), "because"))
+        found = placing.candidates(conn, here / "lease.txt", reason_with="m")
+        return [c.folder.path for c in found]
+
+    assert suggest(here) == []
+    assert suggest(other) == [str(other)]
+
+
+def test_a_remembered_name_equal_to_the_current_one_is_no_suggestion(conn, tmp_path) -> None:
+    from muster import placing
+
+    def ask(_prompt, _model) -> str:
+        return '{"name": "lease"}'
+
+    for _ in range(2):      # asked, then remembered
+        assert placing.suggest_name(
+            conn, path=tmp_path / "lease.txt", text="a lease", model="m", ask=ask
+        ) is None

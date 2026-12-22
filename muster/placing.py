@@ -420,8 +420,9 @@ def candidates(
     }
 
     # Never suggest where it already is.
-    here = str(target.parent)
-    scores.pop(here, None)
+    here = {str(target.parent), str(target.parent.resolve())}
+    for path in here:
+        scores.pop(path, None)
 
     ordered = sorted(scores, key=lambda p: (-scores[p], seen[p].depth))
     best = scores[ordered[0]] if ordered else 0.0
@@ -447,6 +448,9 @@ def candidates(
         # relatives were never scored by an arm, and requiring a score threw away
         # exactly the answers this step exists to find.
         offered = {f.path: f for f in shortlist}
+        if chosen in here:
+            # It is where it belongs. Anything else would be a worse place.
+            return []
         if chosen and chosen in offered:
             # Named as a judgement rather than a measurement, because it is one,
             # and because you should know which of the two to distrust.
@@ -676,7 +680,8 @@ def suggest_name(
         (text_key, model, NAME_VERSION),
     ).fetchone()
     if row is not None:
-        return clean_name(row["suggested"], target.suffix)
+        cached = clean_name(row["suggested"], target.suffix)
+        return None if cached == target.name else cached
     if cached_only:
         return None
 
