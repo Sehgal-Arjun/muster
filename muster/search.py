@@ -46,6 +46,42 @@ _STRIP_RE = re.compile(r"^\W+|\W+$", re.UNICODE)
 # excluded underscore: \w would keep "Rechnung_2026" whole, but FTS5 splits it.
 _WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
 
+# A form, a course, a model: DS-2019, MATH213, I-20. People write one with a dash
+# or without and mean the same thing, and the index holds whichever was written:
+# two words for DS-2019, one for DS2019.
+_CODE_RE = re.compile(
+    r"(?<![\w-])([^\W\d_]{1,6})[-_]?(\d{1,6}[^\W\d_]{0,2})(?![\w-])", re.UNICODE
+)
+# The same with a space, which is a code only if a file turns out to be called it.
+_SPACED_CODE_RE = re.compile(r"(?<![\w-])([^\W\d_]{1,4}) (?=\d{1,6}(?![\w-]))", re.UNICODE)
+# One alternative in a MATCH expression: a term, or every spelling of a code.
+_CLAUSE_RE = re.compile(r'\([^)]*\)|"[^"]*"')
+
+
+def _is_code(match: re.Match) -> bool:
+    from muster.temporal import MONTHS
+
+    return match[1].lower() not in MONTHS      # june-2025 is a date
+
+
+def _spellings(match: re.Match) -> str:
+    letters, digits = match[1], match[2]
+    return f'("{letters}{digits}" OR "{letters} {digits}")'
+
+
+def _units(text: str) -> list[str]:
+    """The words of a name or a query as MATCH clauses, a code being one word."""
+    out: list[str] = []
+    at = 0
+    text = (text or "").lower()
+    for match in _CODE_RE.finditer(text):
+        if _is_code(match):
+            out += [f'"{w}"' for w in _WORD_RE.findall(text[at : match.start()])]
+            out.append(_spellings(match))
+            at = match.end()
+    out += [f'"{w}"' for w in _WORD_RE.findall(text[at:])]
+    return list(dict.fromkeys(out))
+
 
 @dataclass(frozen=True)
 class DocRef:
@@ -103,6 +139,9 @@ def build_match_query(query: str) -> str:
     misses the invoice itself. So a punctuated term contributes both the phrase
     — which ranks an exact filename match highest — and its parts.
 
+    A code is the exception: either spelling of it, and not its parts. "DS" and
+    "2019" apart are in thousands of documents that are not about the form.
+
     A term the user quoted explicitly stays a strict phrase. That is what the
     quotes are for.
     """
@@ -119,6 +158,11 @@ def build_match_query(query: str) -> str:
             phrase = " ".join(_WORD_RE.findall(raw[1:-1]))
             if phrase:
                 push(f'"{phrase}"')
+            continue
+
+        code = _CODE_RE.fullmatch(_STRIP_RE.sub("", raw))
+        if code and _is_code(code):
+            push(_spellings(code))
             continue
 
         parts = _WORD_RE.findall(_STRIP_RE.sub("", raw))
@@ -218,7 +262,7 @@ def _discriminating_clauses(conn: sqlite3.Connection, match: str, n_chunks: int)
     if not match:
         return 1
     cap = max(int(n_chunks * DISCRIMINATING_SHARE), 1)
-    found = sum(0 < _clause_hits(conn, clause, cap) <= cap for clause in match.split(" OR "))
+    found = sum(0 < _clause_hits(conn, clause, cap) <= cap for clause in _CLAUSE_RE.findall(match))
     return max(found, 1)
 
 
@@ -342,21 +386,41 @@ def name_search(
     too common in this index to tell anything apart. Names closest to being nothing but the
     query come first.
     """
-    query, since, until, _span = apply_temporal(query, since, until)
-    words = list(dict.fromkeys(w.lower() for w in _WORD_RE.findall(query or "")))
+    typed, bounds = query, (since, until)
+    query, since, until, span = apply_temporal(query, since, until)
+    hits = _named(conn, query, since, until, origin, source, exclude_categories)
+    joined = _SPACED_CODE_RE.sub(
+        lambda m: m[0] if m[1].lower() in NAME_FILLER else f"{m[1]}-", typed or ""
+    )
+    if joined != typed or (span and span.kind == "year" and _units(query)):
+        # "DS 2019" may be a form rather than a year. A file with all of it in
+        # its name is a match whenever it is from.
+        known = {hit.doc_id for hit in hits}
+        hits += [
+            hit for hit in _named(conn, joined, *bounds, origin, source, exclude_categories)
+            if hit.doc_id not in known
+        ]
+    # Newest first among equals: of two passports, the current one.
+    hits.sort(key=lambda h: h.doc_date, reverse=True)
+    hits.sort(key=lambda h: -h.score)
+    return collapse_duplicates(hits)[:limit]
+
+
+def _named(
+    conn: sqlite3.Connection, query: str, since: str | None, until: str | None,
+    origin: str | None, source: str | None, exclude_categories,
+) -> list[Hit]:
+    words = [w for w in _units(query) if w.strip('"') not in NAME_FILLER]
     if not words:
         return []
     total = conn.execute("SELECT count(*) FROM chunks").fetchone()[0]
-    words = [w for w in words if w not in NAME_FILLER]
-    if not words:
-        return []
     # All of them common is different from some of them common: with nothing
     # rarer to go on, a common word may still be the whole name.
-    words = [w for w in words if _is_discriminating(conn, f'"{w}"', total)] or words
+    words = [w for w in words if _is_discriminating(conn, w, total)] or words
 
     where, params = _filter_clause(origin, since, until, source, exclude_categories)
     params |= {
-        "match": "title : (" + " AND ".join(f'"{w}"' for w in words) + ")",
+        "match": "title : (" + " AND ".join(words) + ")",
         "n": NAME_CANDIDATES,
     }
     rows = conn.execute(
@@ -374,21 +438,17 @@ def name_search(
         params,
     ).fetchall()
 
-    hits = [
+    return [
         Hit(
             doc_id=row["doc_id"], chunk_id=row["chunk_id"], title=row["title"],
             source=row["source"], source_uid=row["source_uid"], doc_date=row["doc_date"],
             counterparty=row["counterparty"],
-            score=len(words) / max(len(_WORD_RE.findall(row["title"] or "")), len(words)),
+            score=len(words) / max(len(_units(row["title"])), len(words)),
             snippet=" ".join((row["snippet"] or "").split()),
             content_hash=row["content_hash"],
         )
         for row in rows
     ]
-    # Newest first among equals: of two passports, the current one.
-    hits.sort(key=lambda h: h.doc_date, reverse=True)
-    hits.sort(key=lambda h: -h.score)
-    return collapse_duplicates(hits)[:limit]
 
 
 def _prioritised(conn: sqlite3.Connection, hits: list[Hit]) -> list[Hit]:

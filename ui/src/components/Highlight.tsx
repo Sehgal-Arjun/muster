@@ -17,8 +17,14 @@ const NOISE = new Set([
   "about", "into", "out", "who", "what", "when", "where", "which", "will",
 ]);
 
+/** DS-2019, MATH213: one word, with a dash or without. As in search.py. */
+const CODE = /(?<![\p{L}\p{N}_-])(\p{L}{1,6})[-_]?(\d{1,6}\p{L}{0,2})(?![\p{L}\p{N}_-])/gu;
+
 export function queryTerms(query: string): string[] {
   const seen = new Set<string>();
+  for (const [, letters, digits] of query.toLowerCase().matchAll(CODE)) {
+    seen.add(`${letters}${digits}`);
+  }
   for (const raw of query.toLowerCase().split(/[^\p{L}\p{N}]+/u)) {
     if (raw.length >= 3 && !NOISE.has(raw)) seen.add(raw);
   }
@@ -26,6 +32,8 @@ export function queryTerms(query: string): string[] {
 }
 
 function escapeRegExp(term: string): string {
+  const code = term.match(/^(\p{L}{1,6})(\d{1,6}\p{L}{0,2})$/u);
+  if (code) return `${code[1]}[-_ ]?${code[2]}`;
   return term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 

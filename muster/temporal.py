@@ -56,7 +56,7 @@ _SEASON_ALT = "|".join(SEASONS)
 _PATTERNS: list[tuple[str, str]] = [
     ("part_month_year", rf"\b(?P<part>early|mid|late)\s+(?P<month>{_MONTH_ALT})\s+(?P<year>\d{{4}})\b"),
     ("part_month", rf"\b(?P<part>early|mid|late)\s+(?P<month>{_MONTH_ALT})\b"),
-    ("month_year", rf"\b(?P<month>{_MONTH_ALT})\s+(?P<year>\d{{4}})\b"),
+    ("month_year", rf"\b(?P<month>{_MONTH_ALT})\s*(?P<year>\d{{4}})\b"),
     ("season_year", rf"\b(?P<season>{_SEASON_ALT})\s+(?P<year>\d{{4}})\b"),
     ("last_season", rf"\blast\s+(?P<season>{_SEASON_ALT})\b"),
     ("this_season", rf"\bthis\s+(?P<season>{_SEASON_ALT})\b"),
@@ -64,8 +64,9 @@ _PATTERNS: list[tuple[str, str]] = [
     ("this_month", r"\bthis\s+month\b"),
     ("last_year", r"\blast\s+year\b"),
     ("this_year", r"\bthis\s+year\b"),
-    # A bare year, but not one glued to other digits (invoice 20241234).
-    ("year", r"(?<![\d-])(?P<year>19\d{2}|20\d{2})(?![\d-])"),
+    # A bare year, but not part of something longer: not invoice 20241234, and not
+    # the form called DS2019, which was looked for in the mail of 2019.
+    ("year", r"(?<![\w-])(?P<year>19\d{2}|20\d{2})(?![\w-])"),
 ]
 
 # Deliberately absent: a bare month or season on its own. "voiceflow september"
