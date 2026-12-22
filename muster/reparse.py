@@ -50,7 +50,6 @@ class ReparseReport:
     chunks_before: int = 0
     chunks_after: int = 0
     vectors_preserved: int = 0
-    vectors_dropped: int = 0
     failures: list[tuple[str, str]] = field(default_factory=list)
 
 
@@ -372,7 +371,4 @@ def reparse(
         if progress and report.scanned % 50 == 0:
             progress(report)
 
-    report.vectors_dropped = max(
-        0, report.chunks_before - report.chunks_after - report.vectors_preserved
-    )
     return report

@@ -7,9 +7,6 @@
   ],
   "permissions": [
     "core:default",
-    "core:window:allow-hide",
-    "core:window:allow-show",
-    "core:webview:allow-internal-toggle-devtools",
     {
       "identifier": "opener:allow-open-url",
       "allow": [
@@ -29,7 +26,6 @@
         }
       ]
     },
-    "opener:allow-reveal-item-in-dir",
-    "global-shortcut:default"
+    "opener:allow-reveal-item-in-dir"
   ]
 }

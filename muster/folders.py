@@ -339,10 +339,6 @@ def meaning_matches(conn, text: str, model_id: str, depth: int) -> list[tuple[in
     return _meaning_arm(conn, text, model_id, depth)
 
 
-def fuse(arms: list[list[tuple[int, Folder]]], limit: int) -> list[Folder]:
-    """Reciprocal rank fusion over folder arms. Public for `placing`."""
-    return _fuse(arms, limit)
-
 
 def _sharing_words(
     conn, words: list[str], found: list[tuple[int, Folder]]

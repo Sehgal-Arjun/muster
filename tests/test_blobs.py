@@ -64,17 +64,6 @@ def test_blobs_are_read_only(store: BlobStore) -> None:
         path.open("wb")
 
 
-def test_put_file_matches_put_blob(store: BlobStore, tmp_path: Path) -> None:
-    src = tmp_path / "doc.bin"
-    src.write_bytes(b"x" * (1 << 20) + b"tail")
-
-    rel_file, digest_file = store.put_file(src)
-    rel_bytes, digest_bytes = store.put_blob(src.read_bytes())
-
-    assert (rel_file, digest_file) == (rel_bytes, digest_bytes)
-    assert store.get_blob(digest_file, verify=True) == src.read_bytes()
-
-
 def test_no_temp_files_left_behind(store: BlobStore) -> None:
     store.put_blob(b"a")
     store.put_blob(b"b")

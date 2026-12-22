@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from muster.blobs import BlobStore
@@ -54,7 +54,6 @@ def ingest_stream(
     messages: Iterable[RawMessage],
     *,
     exclude_categories: frozenset[str] = frozenset(),
-    on_message: Callable[[RawMessage, object], None] | None = None,
 ) -> Counts:
     """Ingest everything ``messages`` yields.
 
@@ -118,7 +117,5 @@ def ingest_stream(
             counts.chunks += result.chunks
         else:
             counts.skipped += 1
-        if on_message:
-            on_message(message, result)
 
     return counts
