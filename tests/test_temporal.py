@@ -203,3 +203,16 @@ def test_a_season_is_the_one_a_person_would_mean(query, today, start, end) -> No
 
     _, span = extract(query, today=date(*today))
     assert (span.since[:10], span.until[:10]) == (start, end)
+
+
+@pytest.mark.parametrize("query", ["ds2019", "DS-2019", "fy2024", "2019a"])
+def test_a_year_inside_a_code_is_not_a_date(query) -> None:
+    from muster.temporal import extract
+
+    assert extract(query) == (query, None)
+
+
+def test_a_month_written_against_its_year_is_still_a_date() -> None:
+    from muster.temporal import extract
+
+    assert extract("payslip aug2024")[1].since.startswith("2024-08-01")

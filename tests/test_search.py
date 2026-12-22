@@ -163,3 +163,47 @@ def test_filename_query_finds_both_the_email_and_the_attachment(indexed) -> None
 def test_unknown_mode_is_rejected(indexed) -> None:
     with pytest.raises(ValueError, match="unknown search mode"):
         search(indexed, "x", mode="telepathy")
+
+
+# --- codes: DS-2019, MATH213, I-20 -----------------------------------------
+
+
+@pytest.fixture
+def forms(conn):
+    """The same form under both spellings, and a decoy from the year in its name."""
+    for i, (title, date) in enumerate([
+        ("DS-2019.pdf", "2026-05-01"), ("DS2019 signed.pdf", "2026-06-01"),
+        ("Holiday photos.pdf", "2019-07-01"), ("Lunch.pdf", "2026-01-01"),
+    ], start=1):
+        conn.execute(
+            "INSERT INTO docs (id, source, source_uid, origin, content_hash, title, doc_date,"
+            " date_source, ingested_at) VALUES (?, 'file', ?, 'captured', ?, ?, ?, 'mtime', 'x')",
+            (i, title, title, title, date))
+        conn.execute(
+            "INSERT INTO chunks (doc_id, ord, text, text_hash, title) VALUES (?, 0, ?, ?, ?)",
+            (i, "some scanned page", title, title))
+    return conn
+
+
+@pytest.mark.parametrize("typed", ["ds2019", "DS2019", "DS-2019", "ds_2019", "DS 2019"])
+def test_a_code_is_found_however_it_is_written(forms, typed) -> None:
+    from muster.search import name_search
+
+    assert {h.title for h in name_search(forms, typed)} == {"DS-2019.pdf", "DS2019 signed.pdf"}
+
+
+@pytest.mark.parametrize("typed", ["ds2019", "DS-2019"])
+def test_the_text_is_searched_for_both_spellings_too(forms, typed) -> None:
+    found = {h.title for h in keyword_search(forms, typed, min_score=0)}
+    assert found == {"DS-2019.pdf", "DS2019 signed.pdf"}
+
+
+def test_a_code_counts_as_one_word() -> None:
+    from muster.search import _CLAUSE_RE, _units
+
+    assert build_match_query("I-20 form") == '("I20" OR "I 20") OR "form"'
+    assert len(_CLAUSE_RE.findall(build_match_query("I-20 form"))) == 2
+    assert len(_units("Genesis DS-2019.pdf")) == 3
+    # A date, and a number with more parts than a code has, are neither.
+    assert "june2025" not in build_match_query("june-2025")
+    assert "(" not in build_match_query("Rechnung_2026-0042.pdf")
