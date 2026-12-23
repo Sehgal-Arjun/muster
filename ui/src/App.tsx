@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiError,
   api,
+  type Answer,
   type FolderHit,
   type Hit,
   type Mode,
@@ -11,6 +12,8 @@ import {
 } from "./api";
 import { mockSearchFor, mockStatus } from "./mock";
 import { Actions, type Action } from "./components/Actions";
+import { AnswerCard } from "./components/AnswerCard";
+import { FactsView } from "./components/FactsView";
 import { DocView, type View } from "./components/DocView";
 import { EmptyState } from "./components/EmptyState";
 import { FolderJump } from "./components/FolderJump";
@@ -45,6 +48,8 @@ const MODES: Mode[] = ["hybrid", "keyword", "vector"];
  * decided them.
  */
 const LIST_LIMIT = 25;
+/** Stillness that means a question is finished. The model takes seconds to answer. */
+const QUESTION_MS = 900;
 const DEBOUNCE_MS = 120;
 /**
  * How long the full search may take before word matches are shown in its place.
@@ -199,6 +204,10 @@ export default function App() {
    */
   const [readingItem, setReadingItem] = useState<{ slug: string; what: string } | null>(null);
   const [picking, setPicking] = useState(false);
+  /** The facts, in place of the results. */
+  const [facts, setFacts] = useState(false);
+  const [answer, setAnswer] = useState<Answer | null>(null);
+  const [thinking, setThinking] = useState(false);
   const [syncing, setSyncing] = useState(false);
   /**
    * "stack" is the launcher: one column, a document replaces the list. "split"
@@ -318,7 +327,7 @@ export default function App() {
     for (const view of stack) if (view.kind === "doc") return view.id;
     return null;
   })();
-  const gathering = gatherSlug !== null || picking;
+  const gathering = gatherSlug !== null || picking || facts;
   const split = layout === "split";
   const current: Hit | null = hits[selected] ?? null;
 
@@ -462,6 +471,7 @@ export default function App() {
       setStack([]);
       setGatherSlug(null);
       setPicking(false);
+      setFacts(false);
       // The ⌘K sheet owns the keyboard while it is up. Left open behind a hidden
       // panel, it came back still owning it, with focus in the box behind.
       setShowActions(false);
@@ -629,6 +639,43 @@ export default function App() {
     };
   }, [query]);
 
+  // The answer, if what was typed is a question. From the facts at once; from
+  // the documents only when the facts have nothing and the typing has stopped.
+  useEffect(() => {
+    const q = query.trim();
+    setAnswer(null);
+    setThinking(false);
+    if (!q || USE_MOCK) return;
+    let live = true;
+    let later: number | undefined;
+    const timer = window.setTimeout(async () => {
+      try {
+        const body = await api.answer(q);
+        if (!live) return;
+        setAnswer(body.answer);
+        if (!body.ask_documents) return;
+        later = window.setTimeout(async () => {
+          setThinking(true);
+          try {
+            const read = await api.answerFromDocuments(q);
+            if (live) setAnswer(read.answer);
+          } catch {
+            // The results are still there, and are what was searched for.
+          } finally {
+            if (live) setThinking(false);
+          }
+        }, QUESTION_MS);
+      } catch {
+        // As above.
+      }
+    }, DEBOUNCE_MS);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+      clearTimeout(later);
+    };
+  }, [query]);
+
   // A new query invalidates a "show weak matches" override.
   useEffect(() => setOverride(null), [query, mode]);
 
@@ -738,6 +785,7 @@ export default function App() {
       openFirst.current = false;
       setQuery(text);
       setGatherSlug(null);
+      setFacts(false);
       setReadingItem(null);
       // Nothing has been moved; the file is where it was. Left waiting, its
       // folder box took focus when it appeared, halfway through the word being
@@ -770,6 +818,7 @@ export default function App() {
     setStack([]);
     setGatherSlug(null);
     setPicking(false);
+    setFacts(false);
     setMode("hybrid");
     requestAnimationFrame(() => inputRef.current?.focus());
   }, []);
@@ -788,7 +837,7 @@ export default function App() {
   useEffect(() => {
     if (showActions || dropped.length) return;
     inputRef.current?.focus();
-  }, [stack.length, layout, gatherSlug, picking, dropped.length, showActions, showKeys]);
+  }, [stack.length, layout, gatherSlug, picking, facts, dropped.length, showActions, showKeys]);
 
   /**
    * A PDF or an email is a separate page inside this one, and once clicked it
@@ -1020,9 +1069,17 @@ export default function App() {
     else if (picking) setPicking(false);
     // Split mode: the preview follows the selection, so backing out of it would
     // only re-open it a moment later and Escape would look broken.
-    else if (stack.length > (split && gatherSlug === null ? 1 : 0)) back();
+    else if (stack.length > (split && gatherSlug === null && !facts ? 1 : 0)) back();
+    else if (facts) setFacts(false);
     else if (gatherSlug !== null) setGatherSlug(null);
     else void hide();
+  };
+
+  const openFacts = () => {
+    setStack([]);
+    setGatherSlug(null);
+    setPicking(false);
+    setFacts(true);
   };
 
   const move = (by: number) => {
@@ -1071,9 +1128,11 @@ export default function App() {
       if (key === "p") {
         return does(() => {
           setStack([]);
+          setFacts(false);
           setPicking(true);
         });
       }
+      if (key === "j") return does(openFacts);
       if (key === "z" && placed?.move != null) return does(() => undoMove(placed.move!));
       // The process view settles its own items while it is on screen. In one
       // column the document has replaced it, so the key is answered here.
@@ -1102,7 +1161,7 @@ export default function App() {
     }
 
     // The rest is about the list, so only while the list is there to act on.
-    if (dropped.length || picking) return;
+    if (dropped.length || picking || facts) return;
     if (key === "tab") {
       // Promote the query from "find me the thing" to "what is the state of the
       // thing". Tab because it reads as going deeper into what is already there.
@@ -1149,8 +1208,15 @@ export default function App() {
     return () => document.removeEventListener("keydown", listen);
   }, []);
 
+  const openDoc = (docId: number) => {
+    listScroll.current = resultsRef.current?.scrollTop ?? 0;
+    setReadingItem(null);
+    setStack([{ kind: "doc", id: docId }]);
+  };
+
   const listContent = (
     <>
+      {!!query.trim() && <AnswerCard answer={answer} thinking={thinking} onOpen={openDoc} />}
       {hits.length > 0 && (
         <ul className="rows" ref={listRef} role="listbox">
           {hits.map((hit, i) => (
@@ -1198,6 +1264,7 @@ export default function App() {
           active={dropped.length === 0 && !showKeys}
           summons={summons}
           onOpenProcess={(slug) => setGatherSlug(slug)}
+          onOpenFacts={openFacts}
         />
       )}
 
@@ -1290,7 +1357,7 @@ export default function App() {
     />
   ) : null;
 
-  const sidePane = picking ? picker : gatherSlug !== null ? gatherPane : listContent;
+  const sidePane = picking ? picker : facts ? <FactsView onOpenDoc={openDoc} /> : gatherSlug !== null ? gatherPane : listContent;
 
   const footer = (
     <Footer

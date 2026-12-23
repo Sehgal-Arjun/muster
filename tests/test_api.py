@@ -632,7 +632,8 @@ def test_warming_sets_ready_even_when_the_model_cannot_load(cfg, monkeypatch) ->
 
 def test_home_has_the_documented_shape_with_no_processes(client) -> None:
     body = client.get("/home").json()
-    assert set(body) == {"processes", "index", "warming"}
+    assert set(body) == {"processes", "facts", "index", "warming"}
+    assert body["facts"] == {"current": 0, "waiting": 0}
     assert body["processes"] == []
     assert set(body["index"]) == {
         "documents", "missing", "last_sync", "last_result", "problems", "embedding_ready",

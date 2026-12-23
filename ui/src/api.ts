@@ -308,8 +308,60 @@ export interface SyncProblem {
   since: string | null;
 }
 
+export interface FactSource {
+  doc_id: number | null;
+  title: string | null;
+  /** The document's own words. */
+  quote: string;
+}
+
+export interface Fact {
+  id: number;
+  field: string;
+  /** ISO when is_date. */
+  value: string;
+  is_date: boolean;
+  state: "waiting" | "accepted" | "replaced";
+  decided_by: "muster" | "owner" | null;
+  decided_at: string | null;
+  sources: FactSource[];
+}
+
+/** One passport, one lease, one job. */
+export interface FactSubject {
+  kind: string;
+  subject: string;
+  name: string;
+  group: string;
+  until: string | null;
+  facts: Fact[];
+}
+
+export interface FactsView {
+  subjects: FactSubject[];
+  waiting: number;
+}
+
+export interface AnswerLine {
+  name: string | null;
+  field: string | null;
+  value: string;
+  is_date: boolean;
+  /** The date has gone by. */
+  past: boolean;
+  quote: string | null;
+  title: string | null;
+  doc_id: number | null;
+}
+
+export interface Answer {
+  from: "facts" | "document";
+  lines: AnswerLine[];
+}
+
 export interface HomeView {
   processes: HomeProcess[];
+  facts: { current: number; waiting: number };
   /** Some process has not been reconstructed yet: ask again shortly. */
   warming: boolean;
   index: {
@@ -462,6 +514,17 @@ export const api = {
   folders: (q: string) => get<{ folders: FolderHit[] }>("/folders", { q }),
 
   home: () => get<HomeView>("/home"),
+  facts: () => get<FactsView>("/facts"),
+  decideFacts: (ids: number[], verdict: "accepted" | "rejected") =>
+    postJson<FactsView>("/facts/decide", { ids, verdict }),
+  correctFact: (id: number, value: string) =>
+    postJson<FactsView>("/facts/correct", { id, value }),
+  /** From agreed facts: immediate. */
+  answer: (q: string) =>
+    get<{ answer: Answer | null; ask_documents: boolean }>("/answer", { q }),
+  /** Read out of the best few results by the local model: seconds. */
+  answerFromDocuments: (q: string) =>
+    get<{ answer: Answer | null }>("/answer/documents", { q }),
   placePropose: (path: string) => postJson<PlaceProposal>("/place/propose", { path }),
   placeConfirm: (path: string, destination: string, name?: string | null) =>
     postJson<{ from: string; to: string; doc_id: number | null; move: number | null }>(

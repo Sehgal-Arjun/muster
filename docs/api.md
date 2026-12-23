@@ -613,6 +613,45 @@ afterwards is exact and free.
 
 ---
 
+## `GET /facts`, `POST /facts/decide`, `POST /facts/correct`
+
+```json
+{ "waiting": 1, "subjects": [ {
+    "kind": "passport", "subject": "canada", "name": "Passport — Canada",
+    "group": "IDs", "until": "2033-04-12",
+    "facts": [ {
+      "id": 7, "field": "expires", "value": "2033-04-12", "is_date": true,
+      "state": "accepted", "decided_by": "muster", "decided_at": "2026-05-01T09:00:00+00:00",
+      "sources": [ { "doc_id": 12, "title": "Passport.pdf", "quote": "Date of expiry 12 APR 2033" } ]
+    } ] } ] }
+```
+
+`state` is `waiting`, `accepted` or `replaced`; rejected values are not returned.
+Decide with `{"ids": [7], "verdict": "accepted"}` or `"rejected"`; correct with
+`{"id": 7, "value": "2034-04-12"}`. Both add a decision, change nothing already
+recorded, and return the same body as `GET /facts`. `/home` carries
+`"facts": {"current": 9, "waiting": 1}`.
+
+---
+
+## `GET /answer?q=…`, `GET /answer/documents?q=…`
+
+`/answer` looks only at accepted facts and takes milliseconds. `answer` is null
+when they do not say, and `ask_documents` is then true if `q` is a question.
+`/answer/documents` has the local model read the best few results, takes seconds,
+and returns null unless the quote is in the document and every number in the
+answer is in the quote.
+
+```json
+{ "query": "when does my passport expire?", "ask_documents": false,
+  "answer": { "from": "facts", "lines": [ {
+    "name": "Passport — Canada", "field": "expires", "value": "2033-04-12",
+    "is_date": true, "past": false, "quote": "Date of expiry 12 APR 2033",
+    "title": "Passport.pdf", "doc_id": 12 } ] } }
+```
+
+---
+
 ## Decisions on record
 
 **`sources` counts this result list, not the index.** A list that claims four
