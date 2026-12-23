@@ -87,6 +87,17 @@ class ExtractConfig:
 
 
 @dataclass(frozen=True)
+class FactsConfig:
+    """Where the pages of facts are written, for Obsidian. None writes none.
+
+    Off until a folder is named: a program that starts filling somebody's
+    Documents with files nobody asked for has made a choice that is not its own.
+    """
+
+    folder: Path | None = None
+
+
+@dataclass(frozen=True)
 class SearchConfig:
     """Ranking knobs.
 
@@ -199,6 +210,7 @@ class Config:
     files: FilesConfig = field(default_factory=FilesConfig)
     extract: ExtractConfig = field(default_factory=ExtractConfig)
     search: SearchConfig = field(default_factory=SearchConfig)
+    facts: FactsConfig = field(default_factory=FactsConfig)
     redaction: RedactionConfig = field(default_factory=RedactionConfig)
     # Addresses ("notifications@github.com") or bare domains ("substack.com",
     # matching subdomains too). Empty by default: this is a personal list.
@@ -243,6 +255,7 @@ def load_config(home: Path | None = None) -> Config:
     extract = raw.get("extract", {})
     search = raw.get("search", {})
     redaction = raw.get("redaction", {})
+    facts_folder = raw.get("facts", {}).get("folder")
 
     return Config(
         home=home,
@@ -283,6 +296,7 @@ def load_config(home: Path | None = None) -> Config:
             rrf_vector_weight=float(search.get("rrf_vector_weight", 0.9)),
             dedupe_by_content=bool(search.get("dedupe_by_content", True)),
         ),
+        facts=FactsConfig(folder=_expand(home, facts_folder) if facts_folder else None),
         redaction=_redaction_config(redaction),
         excluded_senders=tuple(
             str(a) for a in raw.get("senders", {}).get("excluded", DEFAULT_EXCLUDED_SENDERS)
