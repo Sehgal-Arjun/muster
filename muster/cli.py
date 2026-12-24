@@ -8,6 +8,8 @@ import logging
 from pathlib import Path
 from typing import Annotated
 
+import time
+
 import typer
 
 from muster import db, migrate
@@ -236,6 +238,124 @@ def schedule_run() -> None:
         typer.echo("skipped: another sync holds the lock")
         return
 
+    # After the lock, which a refresh from the panel may be waiting for: this is
+    # a minute of a model reading, and it writes nothing a sync does.
+    _attempt("facts", lambda: _run_fact_pass(cfg, on_battery=power.on_battery))
+
+
+# How long one scheduled run may spend reading. The rest is there next time.
+FACT_SECONDS = 60
+
+
+def _write_fact_pages(conn, cfg) -> int:
+    from muster import factpages
+
+    if cfg.facts.folder is None:
+        return 0
+    return factpages.write_all(conn, cfg.facts.folder)
+
+
+def _run_fact_pass(cfg, *, on_battery: bool) -> None:
+    """Read facts from documents that might state some, a minute's worth."""
+    from muster import factread, pausing
+    from muster.extraction import ModelUnavailable
+
+    conn = db.connect(cfg.db_path)
+    try:
+        # Nothing else here is so hard on a battery, or so able to wait.
+        if not on_battery:
+            until = time.monotonic() + FACT_SECONDS
+            try:
+                read, kept = factread.read_pending(
+                    conn, model=cfg.extract.model_id, exclude=cfg.facts.folder,
+                    should_stop=lambda: time.monotonic() > until or pausing.is_paused(cfg.home),
+                )
+                if read:
+                    typer.echo(f"facts: read {read} document(s), found {kept}")
+            except ModelUnavailable as exc:
+                typer.echo(f"facts: {exc}")
+        _write_fact_pages(conn, cfg)
+    finally:
+        conn.close()
+
+
+facts_app = typer.Typer(
+    name="facts", help="What is true about you, and the document that says so.",
+    no_args_is_help=True,
+)
+app.add_typer(facts_app)
+
+
+@facts_app.command("list")
+def facts_list(
+    waiting: Annotated[bool, typer.Option("--waiting", help="Only what needs a decision.")] = False,
+) -> None:
+    """Every current fact, and those waiting for a decision."""
+    from muster import facts
+
+    cfg = load_config()
+    _require_db(cfg)
+    conn = db.connect(cfg.db_path)
+    try:
+        for subject in facts.subjects(conn):
+            shown = [f for f in subject.facts
+                     if f.state == "waiting" or (f.state == "accepted" and not waiting)]
+            if not shown:
+                continue
+            typer.echo(subject.name)
+            for f in shown:
+                mark = "?" if f.state == "waiting" else " "
+                source = f.sources[0].title if f.sources else "you said so"
+                typer.echo(f"  {mark} {f.id:>5}  {f.field:<10} {f.value}   ({source})")
+    finally:
+        conn.close()
+
+
+@facts_app.command("read")
+def facts_read(
+    limit: Annotated[int | None, typer.Option("--limit", help="Documents to read.")] = None,
+) -> None:
+    """Read documents that might state a fact. Resumable: Ctrl-C loses nothing."""
+    from muster import factread
+    from muster.extraction import ModelUnavailable
+
+    cfg = load_config()
+    _require_db(cfg)
+    conn = db.connect(cfg.db_path)
+
+    def progress(done, _total, candidate, found) -> None:
+        if found:
+            typer.echo(f"{done:>5}  {len(found)} from {candidate.title or 'untitled'}")
+
+    try:
+        read, kept = factread.read_pending(
+            conn, model=cfg.extract.model_id, limit=limit, exclude=cfg.facts.folder,
+            progress=progress,
+        )
+        typer.echo(f"read {read} document(s), found {kept} fact(s)")
+        _write_fact_pages(conn, cfg)
+    except ModelUnavailable as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    finally:
+        conn.close()
+
+
+@facts_app.command("pages")
+def facts_pages() -> None:
+    """Write the pages for Obsidian now."""
+    cfg = load_config()
+    _require_db(cfg)
+    if cfg.facts.folder is None:
+        typer.echo(f'no folder set. Add to {cfg.home / "config.toml"}:\n\n[facts]\n'
+                   'folder = "~/Documents/Life Facts"', err=True)
+        raise typer.Exit(1)
+    conn = db.connect(cfg.db_path)
+    try:
+        typer.echo(f"{_write_fact_pages(conn, cfg)} page(s) changed in {cfg.facts.folder}")
+    finally:
+        conn.close()
+
 
 def _attempt(what: str, work) -> None:
     """Run one half of a pass. Its failure is reported, never passed on."""
@@ -294,6 +414,7 @@ def _run_file_pass() -> int:
         cfg.files.roots,
         max_bytes=cfg.files.max_bytes,
         extra_excluded_dirs=cfg.files.excluded_dirs,
+        facts_folder=cfg.facts.folder,
     )
     conn = db.connect(cfg.db_path)
     created = marked = restored = 0
@@ -949,6 +1070,7 @@ def sync_files(
         tuple(roots) if roots else cfg.files.roots,
         max_bytes=cfg.files.max_bytes,
         extra_excluded_dirs=cfg.files.excluded_dirs,
+        facts_folder=cfg.facts.folder,
     )
     typer.echo("walking " + ", ".join(connector.roots))
 

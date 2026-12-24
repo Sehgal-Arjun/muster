@@ -151,7 +151,9 @@ class FileConnector:
         extra_excluded_dirs: tuple[str, ...] = (),
         excluded_extensions: tuple[str, ...] = DEFAULT_EXCLUDED_EXTENSIONS,
         excluded_suffixes: tuple[str, ...] = DEFAULT_EXCLUDED_SUFFIXES,
+        facts_folder: Path | None = None,
     ):
+        self.facts_folder = facts_folder
         self.roots = tuple(roots)
         self.max_bytes = max_bytes
         self.excluded_dirs = {d.lower() for d in (*excluded_dirs, *extra_excluded_dirs)}
@@ -194,6 +196,14 @@ class FileConnector:
             return "type"
         if self.is_secret(path):
             return "secret"
+        if self.facts_folder and path.is_relative_to(self.facts_folder):
+            # Muster's own pages say nothing the documents do not, and would come
+            # up ahead of the passport they are about. The owner's notes on one
+            # are another matter.
+            from muster.factpages import has_notes
+
+            if not has_notes(path):
+                return "facts"
         # The allowlist is last: a name that got this far is still only indexed
         # if it is a kind of document, not merely a kind of text.
         if not name.endswith(DOCUMENT_EXTENSIONS):

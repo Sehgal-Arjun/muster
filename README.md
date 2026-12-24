@@ -126,6 +126,38 @@ muster prioritize                                  # list them
 Or ⌘K on a result in the panel. It changes the order of results, never what
 matches.
 
+## Facts
+
+What is true about you, each value beside the document that says so: when the
+passport expires, when the lease ends, when the job starts.
+
+```sh
+muster facts list              # `?` marks what waits for a decision
+muster facts read              # read everything that might state one; resumable
+muster facts pages             # write the Obsidian pages now
+```
+
+A scheduled sync reads a minute's worth at a time, only on mains power, with the
+local model. Muster checks the model rather than trusting it: a value has to be
+in the document, and a date has to be readable without the model's help. It is
+accepted without asking only when an official document names you, quotes it
+plainly, and nothing disagrees. Leases and job offers always ask, because an
+unsigned one looks the same as a signed one. Identifying numbers are never kept.
+
+Nothing is edited or deleted, which the database itself enforces. A new value
+replaces the old one and the old one stays as history.
+
+For pages to read in Obsidian, name a folder in `~/.muster/config.toml`:
+
+```toml
+[facts]
+folder = "~/Documents/Life Facts"
+```
+
+Each page has a part Muster rewrites and a part it never touches. Correct a value
+in Muster; write whatever you like under *My notes*. Pages can be renamed and
+moved within the folder.
+
 ## Removing documents
 
 ```sh
