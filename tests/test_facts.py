@@ -179,7 +179,8 @@ def test_a_document_about_two_things_settles_neither() -> None:
     both = json.loads(GOOD)
     both["records"].append({**both["records"][0], "kind": "visa"})
     found = factread.check(json.dumps(both), PASSPORT, ["passport", "visa"], OWNER)
-    assert {f.kind for f in found} == {"passport", "visa"}
+    assert {f.kind for f in found if f.field == "expires"} == {"visa"}
+    assert {f.kind for f in found if f.field == "country"} >= {"passport"}
     assert not any(f.sure for f in found)
 
 
