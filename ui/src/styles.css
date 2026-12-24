@@ -736,3 +736,36 @@ img.doc-embed { height: auto; max-height: 68vh; object-fit: contain; }
 .place-rename { display: flex; align-items: center; gap: 8px; margin: 6px 0 8px; }
 .place-rename-label { flex: none; font-size: 11px; }
 .place-name { flex: 1; border: 1px solid var(--line); border-radius: 7px; }
+
+/* --- facts and answers -------------------------------------------------- */
+.fact-head { display: flex; align-items: baseline; padding: 0 8px 4px; font-size: 13px; }
+.fact-head .link { font-size: 11px; padding-left: 12px; }
+.facts .gather-group { margin-top: 12px; }
+.fact-known { margin-top: 24px; }
+/* Shown on the row being looked at; three words on every row is a wall. */
+.fact-actions { display: none; flex: none; font-size: 11px; }
+.gather-row:hover .fact-actions, .gather-row.selected .fact-actions { display: inline; }
+.fact-edit {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--accent);
+  color: var(--fg);
+  font: inherit;
+  outline: none;
+}
+.answer { margin: 4px 8px 6px; padding: 8px 12px; border-radius: 8px; background: var(--sel); font-size: 12px; }
+.answer-line + .answer-line { margin-top: 8px; }
+.answer-value { font-size: 15px; font-weight: 600; }
+.answer-value .dim { font-weight: 400; }
+.answer-quote { margin-top: 3px; line-height: 1.45; }
+.answer-source { margin-top: 3px; font-size: 11px; }
+.answer-source .link { padding: 0; }
+.home-facts {
+  display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px;
+  border: 0; border-radius: 6px; background: none; color: var(--fg);
+  font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+}
+.home-facts:hover { background: var(--sel); }
+.home-facts .warn { font-size: 11.5px; }

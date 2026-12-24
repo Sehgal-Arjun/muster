@@ -19,7 +19,9 @@ export function HomeView({
   active,
   summons,
   onOpenProcess,
+  onOpenFacts,
 }: {
+  onOpenFacts: () => void;
   /** Changes each time the panel is summoned and the server answers. */
   summons: number;
   /** False while something else on screen owns the arrows and Enter. */
@@ -129,6 +131,13 @@ export function HomeView({
 
   return (
     <div className="doc home">
+      {(home.facts.waiting > 0 || home.facts.current > 0) && (
+        <button className="home-facts" onClick={onOpenFacts}>
+          <span className="gather-what">Facts</span>
+          {home.facts.waiting > 0 && <span className="warn">{home.facts.waiting} to check</span>}
+          <kbd>⌘J</kbd>
+        </button>
+      )}
       {home.processes.length === 0 ? (
         <div className="doc-note dim">
           No processes yet. Search for something, then press ⇥ to reconstruct it
