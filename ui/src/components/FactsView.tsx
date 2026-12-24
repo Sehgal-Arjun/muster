@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { ApiError, api, type Fact, type FactSubject, type FactsView as Facts } from "../api";
 import { shortDate } from "../dates";
 
@@ -13,10 +13,20 @@ const shown = (fact: Fact) => (fact.is_date ? shortDate(fact.value) : fact.value
  * screen is destroyed by a wrong key, since a decision is undone by making the
  * other one.
  */
-export function FactsView({ onOpenDoc }: { onOpenDoc: (docId: number) => void }) {
+export function FactsView({
+  place,
+  onOpenDoc,
+}: {
+  /**
+   * The row in hand, kept by the panel: this view is gone while a source is
+   * being read, and coming back to the first row makes ⌘D settle the wrong fact.
+   */
+  place: MutableRefObject<number>;
+  onOpenDoc: (docId: number) => void;
+}) {
   const [view, setView] = useState<Facts | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState(0);
+  const [selected, setSelected] = useState(place.current);
   const [editing, setEditing] = useState<number | null>(null);
   const [draft, setDraft] = useState("");
   const list = useRef<HTMLDivElement>(null);
@@ -57,8 +67,9 @@ export function FactsView({ onOpenDoc }: { onOpenDoc: (docId: number) => void })
   const current = rows[at];
 
   useEffect(() => {
+    if (view) place.current = at;
     list.current?.querySelector(".gather-row.selected")?.scrollIntoView({ block: "nearest" });
-  }, [at]);
+  }, [at, view, place]);
 
   const decide = (facts: Fact[], verdict: "accepted" | "rejected") =>
     void run(() => api.decideFacts(facts.map((f) => f.id), verdict));

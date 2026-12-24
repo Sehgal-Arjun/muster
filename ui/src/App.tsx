@@ -206,6 +206,7 @@ export default function App() {
   const [picking, setPicking] = useState(false);
   /** The facts, in place of the results. */
   const [facts, setFacts] = useState(false);
+  const factPlace = useRef(0);
   const [answer, setAnswer] = useState<Answer | null>(null);
   const [thinking, setThinking] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -1079,6 +1080,7 @@ export default function App() {
     setStack([]);
     setGatherSlug(null);
     setPicking(false);
+    if (!facts) factPlace.current = 0;
     setFacts(true);
   };
 
@@ -1357,7 +1359,7 @@ export default function App() {
     />
   ) : null;
 
-  const sidePane = picking ? picker : facts ? <FactsView onOpenDoc={openDoc} /> : gatherSlug !== null ? gatherPane : listContent;
+  const sidePane = picking ? picker : facts ? <FactsView place={factPlace} onOpenDoc={openDoc} /> : gatherSlug !== null ? gatherPane : listContent;
 
   const footer = (
     <Footer
