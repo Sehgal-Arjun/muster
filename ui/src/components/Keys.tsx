@@ -5,6 +5,7 @@ const GROUPS: Array<[string, Array<[string, string]>]> = [
     ["⌘⇧Space", "summon or dismiss the panel"],
     ["⌘H", "home"],
     ["⌘P", "processes"],
+    ["⌘J", "facts"],
     ["⌘\\", "one column or two"],
     ["⌘⇧P", "keep the panel open — to drag a file in from Finder"],
     ["⌘/", "this list"],
@@ -34,6 +35,13 @@ const GROUPS: Array<[string, Array<[string, string]>]> = [
     ["↵", "move it there"],
     ["⌘Z", "put it back where it was"],
     ["esc", "leave it where it is"],
+  ]],
+  ["Facts", [
+    ["↑ ↓", "move"],
+    ["↵", "read the document it came from"],
+    ["⌘D", "right"],
+    ["⌘⇧D", "wrong"],
+    ["⌘E", "correct it"],
   ]],
   ["A process", [
     ["↑ ↓", "move through what is open"],

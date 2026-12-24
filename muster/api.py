@@ -64,6 +64,9 @@ _extract_lock = threading.Lock()
 
 _signing_in = threading.Lock()
 
+_answering = threading.Lock()
+_latest_question = ""
+
 # Reconstructed process views, keyed by slug. The home page computes exactly what
 # a click needs and used to throw it away, so opening a process re-ran the gather
 # the overview had just finished — the same two seconds, twice, and the second one
@@ -1134,8 +1137,15 @@ def create_app(cfg: Config | None = None, *, any_host: bool = False) -> FastAPI:
             " FROM docs WHERE origin = 'captured'"
         ).fetchone()
 
+        from muster import facts
+
+        known = facts.subjects(conn)
         return {
             "processes": summaries,
+            "facts": {
+                "current": sum(len(s.current) for s in known),
+                "waiting": sum(len(s.waiting) for s in known),
+            },
             # True while some process has not been reconstructed yet, so the
             # panel knows to ask again rather than showing blanks forever.
             "warming": pending or not _model_ready.is_set(),
@@ -1148,6 +1158,97 @@ def create_app(cfg: Config | None = None, *, any_host: bool = False) -> FastAPI:
                 "embedding_ready": _model_ready.is_set(),
             },
         }
+
+    def _facts_view(conn: sqlite3.Connection) -> dict:
+        from muster import facts
+
+        found = facts.subjects(conn)
+        return {
+            "subjects": [s.as_json() for s in found],
+            "waiting": sum(len(s.waiting) for s in found),
+        }
+
+    def _facts_changed(conn: sqlite3.Connection) -> dict:
+        from muster import factpages
+
+        if cfg.facts.folder is not None:
+            try:
+                factpages.write_all(conn, cfg.facts.folder)
+            except OSError:
+                # The decision is kept either way, and the next sync tries again.
+                log.exception("could not write the fact pages")
+        return _facts_view(conn)
+
+    @app.get("/facts")
+    def facts_all(_db: None = Depends(require_db)) -> dict:
+        """What is true, what waits for a decision, and what each rests on."""
+        return _facts_view(_connection(cfg))
+
+    @app.post("/facts/decide")
+    def facts_decide(body: dict = Body(...), _db: None = Depends(require_db)) -> dict:
+        """Accept or reject. Recorded beside the last decision, never over it."""
+        from muster import facts
+
+        ids, verdict = body.get("ids"), body.get("verdict")
+        if not isinstance(ids, list) or not ids or not all(type(i) is int for i in ids):
+            raise ApiError(400, "bad_request", "ids is required")
+        if verdict not in ("accepted", "rejected"):
+            raise ApiError(400, "bad_request", "verdict must be accepted or rejected")
+        conn = _connection(cfg)
+        if not facts.decide(conn, ids, verdict, by="owner"):
+            raise ApiError(404, "not_found", "No such fact.")
+        return _facts_changed(conn)
+
+    @app.post("/facts/correct")
+    def facts_correct(body: dict = Body(...), _db: None = Depends(require_db)) -> dict:
+        """What it really is, from the person who knows."""
+        from muster import facts
+
+        fact_id, value = body.get("id"), body.get("value")
+        if type(fact_id) is not int or not isinstance(value, str):
+            raise ApiError(400, "bad_request", "id and value are required")
+        conn = _connection(cfg)
+        try:
+            facts.correct(conn, fact_id, value)
+        except LookupError as exc:
+            raise ApiError(404, "not_found", str(exc)) from exc
+        except ValueError as exc:
+            raise ApiError(400, "bad_request", str(exc)) from exc
+        return _facts_changed(conn)
+
+    @app.get("/answer")
+    def answer(q: str = Query(...), _db: None = Depends(require_db)) -> dict:
+        """What the agreed facts say to a question. Milliseconds, no model."""
+        from muster import answers
+
+        found = answers.from_facts(_connection(cfg), q)
+        return {
+            "query": q, "answer": found,
+            # Whether it is worth asking the documents, which takes seconds.
+            "ask_documents": found is None and answers.is_question(q),
+        }
+
+    @app.get("/answer/documents")
+    def answer_documents(q: str = Query(...), _db: None = Depends(require_db)) -> dict:
+        """What the best few results say, read by the local model."""
+        from muster import answers
+        from muster.extraction import ModelUnavailable
+
+        global _latest_question
+        _latest_question = q
+        # One at a time, and only the last one asked: the earlier ones were
+        # questions half typed.
+        with _answering:
+            if _latest_question != q:
+                return {"query": q, "answer": None}
+            try:
+                found = answers.from_documents(
+                    _connection(cfg), q, model=cfg.extract.model_id
+                )
+            except (ModelUnavailable, OSError) as exc:
+                log.info("no answer from the documents: %s", exc)
+                found = None
+        return {"query": q, "answer": found}
 
     @app.post("/place/propose")
     def place_propose(body: dict = Body(...), _db: None = Depends(require_db)) -> dict:
