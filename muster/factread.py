@@ -324,6 +324,11 @@ def check(raw: str, text: str, kinds: list[str], owners: list[str]) -> list[Foun
         for name, (value, quote, certain) in held.items():
             out.append(Found(kind.name, subject, name, value, " ".join(quote.split())[:300],
                              kind.settles and certain and mine is True and bool(subject)))
+    # A visa or a permit prints the passport it goes with, but not its dates: one
+    # read as belonging to both is the visa's.
+    others = {(f.field, f.value) for f in out if f.kind != "passport"}
+    out = [f for f in out if f.kind != "passport" or f.field not in DATES
+           or (f.field, f.value) not in others]
     if len({(f.kind, f.subject) for f in out}) > 1:
         # A visa page has a passport's name on it, and its dates have been read as
         # the passport's. One of the two is wrong, and nothing here says which.
